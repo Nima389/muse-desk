@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2B Desk — پنل کنترل محلی</title>
+<style>
+  :root{
+    --bg:#0e1014; --bg2:#12151c; --card:#171b23; --card2:#1c212c;
+    --border:#262d3b; --border-soft:#202633;
+    --text:#e8ebf1; --muted:#9aa4b5; --faint:#6b7588;
+    --green:#2fbf71; --green-bg:rgba(47,191,113,.13);
+    --red:#e5484d; --red-dark:#c62f35; --red-bg:rgba(229,72,77,.13);
+    --amber:#f0a832; --amber-bg:rgba(240,168,50,.12);
+    --blue:#4c8dff; --blue-bg:rgba(76,141,255,.12);
+    --gray-bg:rgba(154,164,181,.12);
+    --radius:14px;
+    --shadow:0 10px 30px rgba(0,0,0,.35);
+  }
+  *{box-sizing:border-box}
+  html{color-scheme:dark}
+  body{
+    margin:0; background:radial-gradient(1100px 500px at 50% -10%,#182030 0%,var(--bg) 55%);
+    color:var(--text);
+    font-family:Vazirmatn,Tahoma,system-ui,-apple-system,"Segoe UI",sans-serif;
+    font-size:15px; line-height:1.75; min-height:100vh;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
+  h1,h2,h3{margin:0;font-weight:700}
+  button,input,select{font:inherit;color:inherit}
+  button{cursor:pointer}
+  button:disabled{cursor:not-allowed;opacity:.55}
+  :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+  .mono{font-family:ui-monospace,"Cascadia Mono",Consolas,"Courier New",monospace}
+  .ltr{direction:ltr;unicode-bidi:embed}
+  .muted{color:var(--muted)} .faint{color:var(--faint)} .small{font-size:13px}
+
+  /* ---------- top bar ---------- */
+  .topbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+  .logo{
+    width:42px;height:42px;border-radius:11px;flex:0 0 auto;
+    background:linear-gradient(145deg,#2b3550,#161c2a);
+    border:1px solid var(--border);
+    display:flex;align-items:center;justify-content:center;
+    font-weight:800;font-size:16px;letter-spacing:.5px;color:#cfe0ff;
+  }
+  .topbar .titles{flex:1 1 auto;min-width:180px}
+  .topbar h1{font-size:20px;line-height:1.4}
+  .topbar .sub{color:var(--muted);font-size:13px}
+  .pill{
+    display:inline-flex;align-items:center;gap:7px;
+    background:var(--card);border:1px solid var(--border);
+    border-radius:999px;padding:4px 12px;font-size:13px;color:var(--muted);
+  }
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--faint);flex:0 0 auto}
+  .dot.on{background:var(--green);box-shadow:0 0 8px rgba(47,191,113,.8)}
+  .dot.off{background:var(--red);box-shadow:0 0 8px rgba(229,72,77,.7)}
+
+  /* ---------- network banner ---------- */
+  #netBanner{
+    display:none;align-items:center;gap:10px;
+    background:var(--amber-bg);border:1px solid rgba(240,168,50,.45);
+    color:#ffd9a0;border-radius:var(--radius);
+    padding:10px 14px;margin-bottom:14px;font-size:14px;
+  }
+  #netBanner.show{display:flex}
+
+  /* ---------- status banner ---------- */
+  .status{
+    border-radius:18px;border:1px solid var(--border);
+    padding:22px;box-shadow:var(--shadow);margin-bottom:18px;
+    display:flex;align-items:center;gap:20px;flex-wrap:wrap;
+    background:linear-gradient(160deg,var(--card2),var(--card));
+    transition:border-color .3s,background .3s;
+  }
+  .status .icon{
+    width:58px;height:58px;border-radius:50%;flex:0 0 auto;
+    display:flex;align-items:center;justify-content:center;font-size:27px;
+    background:var(--gray-bg);color:var(--muted);border:1px solid var(--border);
+  }
+  .status .texts{flex:1 1 260px;min-width:220px}
+  .status h2{font-size:25px;line-height:1.45}
+  .status p{margin:2px 0 0;color:var(--muted)}
+  .status.active{border-color:rgba(47,191,113,.55);background:linear-gradient(160deg,rgba(47,191,113,.16),var(--card))}
+  .status.active .icon{background:var(--green-bg);color:var(--green);border-color:rgba(47,191,113,.5)}
+  .status.active h2{color:#7fe3ae}
+  .status.paused{border-color:rgba(229,72,77,.6);background:linear-gradient(160deg,rgba(229,72,77,.17),var(--card))}
+  .status.paused .icon{background:var(--red-bg);color:var(--red);border-color:rgba(229,72,77,.55)}
+  .status.paused h2{color:#ff9a9e}
+  .btn-emergency{
+    flex:0 0 auto;border:none;border-radius:14px;
+    background:linear-gradient(180deg,#f05257,var(--red-dark));
+    color:#fff;font-size:18px;font-weight:800;
+    padding:16px 30px;box-shadow:0 8px 22px rgba(229,72,77,.35);
+  }
+  .btn-emergency:hover:not(:disabled){filter:brightness(1.1)}
+  .btn-emergency.resume{background:linear-gradient(180deg,#35c97c,#1f9d5c);box-shadow:0 8px 22px rgba(47,191,113,.3)}
+
+  /* ---------- cards & grid ---------- */
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .card{
+    background:var(--card);border:1px solid var(--border-soft);
+    border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);
+    min-width:0;
+  }
+  .card.span2{grid-column:1/-1}
+  .card > h3{font-size:16.5px;display:flex;align-items:center;gap:9px;margin-bottom:6px}
+  .card > h3 .badge{
+    font-size:12px;font-weight:700;border-radius:999px;padding:1px 10px;
+    background:var(--gray-bg);color:var(--muted);
+  }
+  .card .desc{color:var(--muted);font-size:13.5px;margin:0 0 14px}
+  @media (max-width:760px){
+    .grid{grid-template-columns:1fr}
+    .status{padding:18px}
+    .status h2{font-size:21px}
+    .btn-emergency{width:100%}
+  }
+
+  /* ---------- pending (most prominent) ---------- */
+  #pendingCard{margin-bottom:16px}
+  #pendingCard.has-pending{
+    border:2px solid var(--amber);
+    background:linear-gradient(165deg,rgba(240,168,50,.14),var(--card) 60%);
+    box-shadow:0 0 0 4px rgba(240,168,50,.12),var(--shadow);
+  }
+  #pendingCard.has-pending > h3{color:#ffd9a0;font-size:18px}
+  #pendingCard.has-pending > h3 .badge{background:var(--amber);color:#231600}
+  .pending-item{
+    background:var(--card2);border:1px solid rgba(240,168,50,.4);
+    border-radius:12px;padding:14px 16px;margin-top:12px;
+  }
+  .pending-item .summary{font-size:16.5px;font-weight:700;line-height:1.8;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto}
+  .pending-item .meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 12px}
+  .chip{
+    display:inline-flex;align-items:center;gap:6px;font-size:12.5px;
+    border:1px solid var(--border);border-radius:999px;padding:2px 11px;color:var(--muted);
+    background:rgba(0,0,0,.2);
+  }
+  .chip.countdown{color:#ffd9a0;border-color:rgba(240,168,50,.5);font-weight:700}
+  .chip.countdown.urgent{color:#ff9a9e;border-color:rgba(229,72,77,.6)}
+  .pending-actions{display:flex;gap:10px;flex-wrap:wrap}
+  .pending-actions button{flex:1 1 140px;padding:12px;font-size:16px;font-weight:800;border-radius:11px;border:none}
+  .btn-approve{background:linear-gradient(180deg,#35c97c,#1f9d5c);color:#fff}
+  .btn-deny{background:transparent;color:#ff9a9e;border:1.5px solid rgba(229,72,77,.65) !important}
+  .btn-approve:hover:not(:disabled),.btn-deny:hover:not(:disabled){filter:brightness(1.12)}
+  .calm{color:var(--muted);display:flex;align-items:center;gap:9px;padding:6px 0 2px}
+  .calm .tick{color:var(--green);font-size:17px}
+
+  /* ---------- generic controls ---------- */
+  .btn{
+    border:1px solid var(--border);background:var(--card2);color:var(--text);
+    border-radius:10px;padding:9px 18px;font-weight:700;
+  }
+  .btn:hover:not(:disabled){border-color:#39445c;background:#222938}
+  .btn.primary{background:linear-gradient(180deg,#5b97ff,#3a74e0);border-color:transparent;color:#fff}
+  .btn.primary:hover:not(:disabled){filter:brightness(1.1);background:linear-gradient(180deg,#5b97ff,#3a74e0)}
+  .btn.danger{background:transparent;color:#ff9a9e;border-color:rgba(229,72,77,.55)}
+  .btn.danger:hover:not(:disabled){background:var(--red-bg);border-color:var(--red)}
+  .btn.small-btn{padding:5px 13px;font-size:13.5px;border-radius:8px}
+  .btn-row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+  input[type="text"],input[type="password"],select{
+    background:#10131a;border:1px solid var(--border);border-radius:10px;
+    padding:10px 13px;min-width:0;
+  }
+  input::placeholder{color:var(--faint)}
+  input:focus,select:focus{border-color:var(--blue);outline:none;box-shadow:0 0 0 3px var(--blue-bg)}
+  .field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px}
+  .field label{font-size:13.5px;color:var(--muted);font-weight:700}
+  .add-row{display:flex;gap:9px;flex-wrap:wrap;margin-top:13px}
+  .add-row input{flex:1 1 180px}
+  .empty{color:var(--faint);font-size:14px;padding:8px 0}
+
+  /* ---------- pairing ---------- */
+  .pair-code-box{
+    text-align:center;background:#10131a;border:1.5px dashed rgba(76,141,255,.55);
+    border-radius:14px;padding:18px 12px 14px;margin-bottom:13px;
+  }
+  .pair-code{
+    font-size:clamp(30px,7vw,44px);font-weight:800;letter-spacing:6px;
+    direction:ltr;color:#cfe0ff;line-height:1.3;word-break:break-all;
+  }
+  .pair-code-box .countdown-line{color:#ffd9a0;font-weight:700;margin-top:6px}
+
+  /* ---------- trust ---------- */
+  .trust-status{
+    border-radius:11px;padding:11px 14px;margin-bottom:13px;font-weight:700;
+    background:var(--gray-bg);color:var(--muted);border:1px solid var(--border-soft);
+  }
+  .trust-status.on{background:var(--green-bg);color:#7fe3ae;border-color:rgba(47,191,113,.45)}
+
+  /* ---------- lists (clients / roots / projects) ---------- */
+  .list{display:flex;flex-direction:column;gap:10px}
+  .row-item{
+    display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+    background:var(--card2);border:1px solid var(--border-soft);
+    border-radius:11px;padding:11px 14px;
+  }
+  .row-item .grow{flex:1 1 200px;min-width:0}
+  .row-item .name{font-weight:700}
+  .row-item .path{color:var(--muted);font-size:13.5px;word-break:break-all}
+  .tier-legend{
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:9px;margin-bottom:14px;
+  }
+  .tier-legend div{
+    background:rgba(0,0,0,.18);border:1px solid var(--border-soft);
+    border-radius:10px;padding:9px 12px;font-size:13px;color:var(--muted);
+  }
+  .tier-legend b{color:var(--text)}
+  .tier-badge{font-size:12px;font-weight:800;border-radius:999px;padding:2px 11px}
+  .tier-observe{background:var(--blue-bg);color:#9dc2ff}
+  .tier-act{background:var(--amber-bg);color:#ffd9a0}
+  .tier-trusted{background:var(--green-bg);color:#7fe3ae}
+
+  /* ---------- relay ---------- */
+  .relay-status{display:flex;align-items:center;gap:9px;font-weight:700;margin-bottom:13px;flex-wrap:wrap}
+  .relay-error{
+    color:#ff9a9e;background:var(--red-bg);border:1px solid rgba(229,72,77,.4);
+    border-radius:10px;padding:8px 12px;font-size:13px;margin:-4px 0 13px;word-break:break-all;
+  }
+
+  /* ---------- audit table ---------- */
+  .table-wrap{overflow-x:auto;border:1px solid var(--border-soft);border-radius:11px}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
+  th,td{padding:9px 12px;text-align:right;vertical-align:top;border-bottom:1px solid var(--border-soft)}
+  th{background:rgba(0,0,0,.25);color:var(--muted);font-weight:700;white-space:nowrap}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:hover{background:rgba(255,255,255,.02)}
+  td.time{white-space:nowrap;color:var(--muted)}
+  td.detail{color:var(--muted);word-break:break-word}
+  .decision{font-size:12px;font-weight:800;border-radius:999px;padding:2px 10px;white-space:nowrap}
+  .decision.ok{background:var(--green-bg);color:#7fe3ae}
+  .decision.no{background:var(--red-bg);color:#ff9a9e}
+  .decision.wait{background:var(--amber-bg);color:#ffd9a0}
+  .decision.other{background:var(--gray-bg);color:var(--muted)}
+
+  footer{margin-top:22px;text-align:center;color:var(--faint);font-size:12.5px}
+
+  /* ---------- toasts ---------- */
+  #toasts{
+    position:fixed;bottom:18px;inset-inline:0;z-index:50;
+    display:flex;flex-direction:column;align-items:center;gap:9px;
+    pointer-events:none;padding:0 14px;
+  }
+  .toast{
+    pointer-events:auto;max-width:560px;width:100%;
+    background:#222938;border:1px solid var(--border);color:var(--text);
+    border-radius:12px;padding:12px 16px;box-shadow:var(--shadow);
+    font-size:14.5px;font-weight:600;text-align:center;
+    animation:toast-in .25s ease;
+  }
+  .toast.error{border-color:rgba(229,72,77,.65);background:#2c1d22;color:#ffc4c7}
+  .toast.success{border-color:rgba(47,191,113,.6);background:#17271e;color:#b9f2d2}
+  @keyframes toast-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="topbar">
+    <div class="logo ltr">2B</div>
+    <div class="titles">
+      <h1>2B Desk — پنل کنترل محلی</h1>
+      <div class="sub" id="deviceLine">در حال اتصال به agent محلی…</div>
+    </div>
+    <span class="pill" id="relayPill"><span class="dot" id="relayDot"></span><span id="relayPillText">relay: نامشخص</span></span>
+    <span class="pill ltr mono" id="versionPill" hidden></span>
+  </header>
+
+  <div id="netBanner" role="alert"><span>⚠</span><span id="netBannerText"></span></div>
+
+  <!-- وضعیت کلی + توقف اضطراری -->
+  <section class="status" id="statusBanner" aria-live="polite">
+    <div class="icon" id="statusIcon">…</div>
+    <div class="texts">
+      <h2 id="statusTitle">در حال بررسی وضعیت…</h2>
+      <p id="statusSub">لحظه‌ای صبر کنید.</p>
+    </div>
+    <button class="btn-emergency" id="pauseBtn" disabled>توقف اضطراری</button>
+  </section>
+
+  <!-- درخواست‌های در انتظار تأیید -->
+  <section class="card" id="pendingCard">
+    <h3>🛡 درخواست‌های در انتظار تأیید <span class="badge" id="pendingBadge" hidden></span></h3>
+    <p class="desc">اقدام‌های حساس فقط با تأیید شما اجرا می‌شوند. اگر درخواستی را نمی‌شناسید، ردش کنید.</p>
+    <div id="pendingList"><div class="calm"><span class="tick">✓</span> درخواستی در انتظار تأیید نیست.</div></div>
+  </section>
+
+  <main class="grid">
+
+    <!-- جفت‌سازی -->
+    <section class="card" id="pairingCard">
+      <h3>🔗 جفت‌سازی دستگاه جدید</h3>
+      <p class="desc">کد جفت‌سازی را <b>فقط به Muse</b> بدهید و به هیچ‌کس دیگری ندهید. هر کد ۱۰ دقیقه اعتبار دارد و فقط یک بار قابل استفاده است.</p>
+      <div id="pairingBody"></div>
+    </section>
+
+    <!-- اعتماد موقت -->
+    <section class="card" id="trustCard">
+      <h3>⏱ اعتماد موقت</h3>
+      <p class="desc">در مدت اعتماد موقت، دستگاه‌های سطح «مورد اعتماد» بدون تأیید تکی برای هر اقدام کار می‌کنند. هر وقت خواستید لغوش کنید.</p>
+      <div class="trust-status" id="trustStatus">اعتماد موقت فعال نیست.</div>
+      <div class="btn-row">
+        <button class="btn" data-trust="15">۱۵ دقیقه</button>
+        <button class="btn" data-trust="30">۳۰ دقیقه</button>
+        <button class="btn" data-trust="60">۶۰ دقیقه</button>
+        <button class="btn danger" data-trust="0">لغو اعتماد</button>
+      </div>
+    </section>
+
+    <!-- دستگاه‌های جفت‌شده -->
+    <section class="card span2" id="clientsCard">
+      <h3>💻 دستگاه‌های جفت‌شده <span class="badge" id="clientsBadge" hidden></span></h3>
+      <div class="tier-legend">
+        <div><b>فقط مشاهده</b> <span class="mono ltr">(observe)</span><br>فقط خواندن و دیدن؛ هیچ تغییری نمی‌دهد.</div>
+        <div><b>اقدام‌های روزمره</b> <span class="mono ltr">(act)</span><br>کارهای عادی را انجام می‌دهد؛ اقدام‌های خطرناک تأیید شما را می‌خواهد.</div>
+        <div><b>مورد اعتماد</b> <span class="mono ltr">(trusted)</span><br>بدون تأیید تکی، تا پایان مهلت اعتماد موقت.</div>
+      </div>
+      <div class="list" id="clientsList"><div class="empty">هنوز دستگاهی جفت نشده است.</div></div>
+    </section>
+
+    <!-- پوشه‌های مجاز -->
+    <section class="card" id="rootsCard">
+      <h3>📁 پوشه‌های مجاز</h3>
+      <p class="desc">Muse فقط به این پوشه‌ها (و زیرپوشه‌هایشان) دسترسی دارد.</p>
+      <div class="list" id="rootsList"><div class="empty">پوشه‌ای مجاز نشده است.</div></div>
+      <form class="add-row" id="rootAddForm">
+        <input type="text" id="rootPathInput" class="ltr mono" placeholder="C:\Users\you\Projects" autocomplete="off" spellcheck="false" aria-label="مسیر پوشه">
+        <button class="btn primary" type="submit">افزودن پوشه</button>
+      </form>
+    </section>
+
+    <!-- پروژه‌ها -->
+    <section class="card" id="projectsCard">
+      <h3>🗂 پروژه‌ها</h3>
+      <p class="desc">پروژه‌های شناخته‌شده برای دسترسی سریع Muse.</p>
+      <div class="list" id="projectsList"><div class="empty">پروژه‌ای ثبت نشده است.</div></div>
+      <form id="projectAddForm">
+        <div class="field">
+          <label for="projectNameInput">نام پروژه</label>
+          <input type="text" id="projectNameInput" placeholder="مثلاً: وب‌سایت من" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="projectPathInput">مسیر پروژه</label>
+          <input type="text" id="projectPathInput" class="ltr mono" placeholder="C:\Users\you\Projects\my-site" autocomplete="off" spellcheck="false">
+        </div>
+        <button class="btn primary" type="submit">افزودن پروژه</button>
+      </form>
+    </section>
+
+    <!-- relay -->
+    <section class="card" id="relayCard">
+      <h3>🌐 اتصال relay</h3>
+      <p class="desc">آدرس سرور relay که agent از طریق آن با Muse در ارتباط است.</p>
+      <div class="relay-status"><span class="dot" id="relayCardDot"></span><span id="relayCardText">وضعیت نامشخص</span></div>
+      <div class="relay-error ltr mono" id="relayError" hidden></div>
+      <form id="relayForm">
+        <div class="field">
+          <label for="relayUrlInput">آدرس relay</label>
+          <input type="text" id="relayUrlInput" class="ltr mono" placeholder="wss://relay.example.com" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="relayTokenInput">توکن relay</label>
+          <input type="password" id="relayTokenInput" class="ltr mono" placeholder="توکن (می‌تواند خالی باشد)" autocomplete="off">
+        </div>
+        <button class="btn primary" type="submit">ذخیره و اتصال</button>
+      </form>
+    </section>
+
+    <!-- گزارش فعالیت -->
+    <section class="card span2" id="auditCard">
+      <h3>📜 گزارش فعالیت</h3>
+      <p class="desc">آخرین فرمان‌ها و تصمیم‌ها؛ جدیدترین‌ها بالا هستند.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>زمان</th><th>فرمان</th><th>تصمیم</th><th>جزئیات</th></tr></thead>
+          <tbody id="auditBody"><tr><td colspan="4" class="empty">هنوز فعالیتی ثبت نشده است.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <footer>این پنل فقط روی همین دستگاه (127.0.0.1) در دسترس است و هیچ داده‌ای به بیرون نمی‌فرستد.</footer>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+/* ================= توکن محلی ================= */
+(function initToken() {
+  var params = new URLSearchParams(window.location.search);
+  var t = params.get("t");
+  if (t) {
+    try { sessionStorage.setItem("2bdesk_token", t); } catch (e) { /* حافظه در دسترس نیست */ }
+    params.delete("t");
+    var qs = params.toString();
+    history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
+  }
+})();
+function getToken() {
+  try { return sessionStorage.getItem("2bdesk_token") || ""; } catch (e) { return ""; }
+}
+
+/* ================= ابزارها ================= */
+function $(id) { return document.getElementById(id); }
+
+function esc(v) {
+  return String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function faDigits(s) {
+  return String(s).replace(/[0-9]/g, function (d) { return "۰۱۲۳۴۵۶۷۸۹"[+d]; });
+}
+function faNum(n) { return Number(n).toLocaleString("fa-IR"); }
+
+/* زمان ورودی می‌تواند epoch (ثانیه/میلی‌ثانیه) یا رشته ISO باشد */
+function parseTime(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "number") {
+    if (!isFinite(v) || v <= 0) return null;
+    return new Date(v < 1e12 ? v * 1000 : v);
+  }
+  var d = new Date(v);
+  return isNaN(d.getTime()) ? null : d;
+}
+function fmtTime(v) {
+  var d = parseTime(v);
+  if (!d) return v == null || v === "" ? "—" : String(v);
+  return d.toLocaleString("fa-IR", {
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit"
+  });
+}
+function fmtRelative(v) {
+  var d = parseTime(v);
+  if (!d) return "";
+  var diffSec = Math.round((Date.now() - d.getTime()) / 1000);
+  if (diffSec < 0) return "";
+  if (diffSec < 45) return "همین حالا";
+  if (diffSec < 3600) return faNum(Math.max(1, Math.round(diffSec / 60))) + " دقیقه پیش";
+  if (diffSec < 86400) return faNum(Math.round(diffSec / 3600)) + " ساعت پیش";
+  return faNum(Math.round(diffSec / 86400)) + " روز پیش";
+}
+function fmtCountdown(totalSec) {
+  totalSec = Math.max(0, Math.ceil(totalSec));
+  var h = Math.floor(totalSec / 3600);
+  var m = Math.floor((totalSec % 3600) / 60);
+  var s = totalSec % 60;
+  var mm = (m < 10 ? "0" : "") + m;
+  var ss = (s < 10 ? "0" : "") + s;
+  return faDigits(h > 0 ? h + ":" + mm + ":" + ss : mm + ":" + ss);
+}
+function fmtRemainingMs(ms) {
+  var sec = Math.max(0, Math.ceil(ms / 1000));
+  var m = Math.floor(sec / 60), s = sec % 60;
+  if (m >= 60) return faNum(Math.floor(m / 60)) + " ساعت و " + faNum(m % 60) + " دقیقه";
+  if (m > 0) return faNum(m) + " دقیقه و " + faNum(s) + " ثانیه";
+  return faNum(s) + " ثانیه";
+}
+function shortFingerprint(fp) {
+  fp = String(fp || "");
+  return fp.length > 16 ? fp.slice(0, 8) + "…" + fp.slice(-6) : fp;
+}
+
+var TIER_LABEL = { observe: "فقط مشاهده", act: "اقدام‌های روزمره", trusted: "مورد اعتماد" };
+
+/* ================= toast ================= */
+function toast(msg, type) {
+  var box = $("toasts");
+  var el = document.createElement("div");
+  el.className = "toast" + (type ? " " + type : "");
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(function () {
+    el.style.transition = "opacity .3s";
+    el.style.opacity = "0";
+    setTimeout(function () { el.remove(); }, 320);
+  }, 4500);
+}
+
+/* ================= API ================= */
+function api(method, path, body) {
+  var headers = { "X-2BDesk-Token": getToken() };
+  var opts = { method: method, headers: headers };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  return fetch(path, opts).then(function (res) {
+    return res.text().then(function (text) {
+      var data = null;
+      try { data = text ? JSON.parse(text) : null; } catch (e) { /* پاسخ JSON نیست */ }
+      if (!res.ok || (data && data.ok === false)) {
+        var msg = (data && data.error) ? String(data.error) : ("خطای سرور (" + res.status + ")");
+        throw new Error(msg);
+      }
+      return data;
+    });
+  });
+}
+
+/* POST با نمایش خطا/موفقیت و تازه‌سازی فوری وضعیت */
+function post(path, body, successMsg) {
+  return api("POST", path, body === undefined ? {} : body).then(function () {
+    if (successMsg) toast(successMsg, "success");
+    pollNow();
+    return true;
+  }).catch(function (err) {
+    toast("خطا: " + err.message, "error");
+    return false;
+  });
+}
+
+/* ================= وضعیت و رندر ================= */
+var lastState = null;      // آخرین /api/state
+var stateAt = 0;           // زمان دریافت آن (epoch ms)
+var signatures = {};       // برای جلوگیری از بازسازی DOM هنگام تایپ کاربر
+var relayUrlDirty = false;
+
+function sigChanged(key, value) {
+  var s = JSON.stringify(value);
+  if (signatures[key] === s) return false;
+  signatures[key] = s;
+  return true;
+}
+/* ثانیه‌های باقی‌مانده با کسر سن داده poll */
+function adjustedExpires(expiresIn) {
+  var age = (Date.now() - stateAt) / 1000;
+  return Math.max(0, (Number(expiresIn) || 0) - age);
+}
+
+function render(state) {
+  lastState = state;
+  stateAt = Date.now();
+  var clients = Array.isArray(state.clients) ? state.clients : [];
+  var pending = Array.isArray(state.pending) ? state.pending : [];
+
+  /* سربرگ */
+  $("deviceLine").textContent = state.device_name
+    ? "دستگاه: " + state.device_name
+    : "پنل کنترل دسترسی Muse به این دستگاه";
+  if (state.version) {
+    $("versionPill").hidden = false;
+    $("versionPill").textContent = "v" + state.version;
+  }
+
+  renderRelay(state.relay || {});
+  renderStatusBanner(state, clients);
+  renderPending(pending);
+  renderPairing(state.pairing || {});
+  renderTrust(state.trust_until);
+  renderClients(clients);
+  renderRoots(Array.isArray(state.roots) ? state.roots : []);
+  renderProjects(Array.isArray(state.projects) ? state.projects : []);
+  renderAudit(Array.isArray(state.audit_tail) ? state.audit_tail : []);
+  tickCountdowns();
+}
+
+function renderStatusBanner(state, clients) {
+  var banner = $("statusBanner"), btn = $("pauseBtn");
+  banner.classList.remove("active", "paused");
+  btn.disabled = false;
+  if (state.paused) {
+    banner.classList.add("paused");
+    $("statusIcon").textContent = "⛔";
+    $("statusTitle").textContent = "دسترسی متوقف شده";
+    $("statusSub").textContent = "Muse در حال حاضر هیچ دسترسی‌ای به این دستگاه ندارد.";
+    btn.textContent = "فعال‌سازی دوباره";
+    btn.classList.add("resume");
+  } else if (clients.length > 0) {
+    banner.classList.add("active");
+    $("statusIcon").textContent = "✓";
+    $("statusTitle").textContent = "دسترسی Muse فعال است";
+    $("statusSub").textContent = faNum(clients.length) + " دستگاه جفت شده"
+      + (pendingCountText(state)) + " — هر لحظه با دکمه توقف اضطراری می‌توانید قطعش کنید.";
+    btn.textContent = "توقف اضطراری";
+    btn.classList.remove("resume");
+  } else {
+    $("statusIcon").textContent = "○";
+    $("statusTitle").textContent = "هنوز دستگاهی جفت نشده";
+    $("statusSub").textContent = "برای شروع، از کارت جفت‌سازی یک کد بسازید و آن را به Muse بدهید.";
+    btn.textContent = "توقف اضطراری";
+    btn.classList.remove("resume");
+  }
+}
+function pendingCountText(state) {
+  var n = Array.isArray(state.pending) ? state.pending.length : 0;
+  return n > 0 ? "، " + faNum(n) + " درخواست در انتظار تأیید" : "";
+}
+
+function renderPending(pending) {
+  var card = $("pendingCard"), badge = $("pendingBadge");
+  card.classList.toggle("has-pending", pending.length > 0);
+  badge.hidden = pending.length === 0;
+  badge.textContent = pending.length ? faNum(pending.length) + " درخواست" : "";
+
+  var key = pending.map(function (p) { return [p.id, p.method, p.summary]; });
+  if (!sigChanged("pending", key)) return;
+
+  if (!pending.length) {
+    $("pendingList").innerHTML =
+      '<div class="calm"><span class="tick">✓</span> درخواستی در انتظار تأیید نیست.</div>';
+    return;
+  }
+  $("pendingList").innerHTML = pending.map(function (p, i) {
+    return '<div class="pending-item">'
+      + '<div class="summary">' + esc(p.summary || "درخواست بدون توضیح") + "</div>"
+      + '<div class="meta">'
+      +   '<span class="chip mono ltr">' + esc(p.method || "") + "</span>"
+      +   '<span class="chip countdown" data-countdown-base="' + adjustedExpires(p.expires_in)
+      +     '" data-countdown-at="' + Date.now() + '">⏳ <span class="cd-text">'
+      +     fmtCountdown(adjustedExpires(p.expires_in)) + "</span> تا انقضا</span>"
+      + "</div>"
+      + '<div class="pending-actions">'
+      +   '<button class="btn-approve" data-action="approve" data-idx="' + i + '">✓ تأیید</button>'
+      +   '<button class="btn-deny" data-action="deny" data-idx="' + i + '">✕ رد</button>'
+      + "</div></div>";
+  }).join("");
+}
+
+function renderPairing(pairing) {
+  var key = [!!pairing.active, pairing.code || null];
+  if (!sigChanged("pairing", key)) return;
+  var body = $("pairingBody");
+  if (pairing.active && pairing.code) {
+    body.innerHTML =
+      '<div class="pair-code-box">'
+      + '<div class="pair-code mono" id="pairCode">' + esc(pairing.code) + "</div>"
+      + '<div class="countdown-line">⏳ <span data-countdown-base="' + adjustedExpires(pairing.expires_in)
+      +   '" data-countdown-at="' + Date.now() + '"><span class="cd-text">'
+      +   fmtCountdown(adjustedExpires(pairing.expires_in)) + "</span></span> تا انقضای کد</div>"
+      + "</div>"
+      + '<div class="btn-row">'
+      + '<button class="btn primary" data-action="copy-code">📋 کپی کد</button>'
+      + '<button class="btn danger" data-action="pair-cancel">لغو کد</button>'
+      + "</div>"
+      + '<p class="small muted" style="margin:11px 0 0">این کد را فقط به Muse بدهید. بعد از جفت‌سازی موفق، کد خودبه‌خود باطل می‌شود.</p>';
+  } else {
+    body.innerHTML =
+      '<div class="btn-row"><button class="btn primary" data-action="pair-start">ساخت کد جفت‌سازی</button></div>'
+      + '<p class="small muted" style="margin:11px 0 0">با ساخت کد، یک کد یک‌بارمصرف ۱۰ دقیقه‌ای نمایش داده می‌شود.</p>';
+  }
+}
+
+function renderTrust(trustUntil) {
+  var el = $("trustStatus");
+  var until = (typeof trustUntil === "number" && trustUntil > Date.now()) ? trustUntil : null;
+  if (until) {
+    el.classList.add("on");
+    el.innerHTML = "اعتماد موقت فعال است — <span data-trust-until=\"" + until + "\">"
+      + fmtRemainingMs(until - Date.now()) + "</span> باقی مانده (تا "
+      + esc(fmtTime(until)) + ")";
+  } else {
+    el.classList.remove("on");
+    el.textContent = "اعتماد موقت فعال نیست.";
+  }
+}
+
+function renderClients(clients) {
+  var badge = $("clientsBadge");
+  badge.hidden = clients.length === 0;
+  badge.textContent = clients.length ? faNum(clients.length) + " دستگاه" : "";
+  if (!sigChanged("clients", clients)) return;
+
+  if (!clients.length) {
+    $("clientsList").innerHTML = '<div class="empty">هنوز دستگاهی جفت نشده است.</div>';
+    return;
+  }
+  $("clientsList").innerHTML = clients.map(function (c, i) {
+    var tier = TIER_LABEL[c.tier] ? c.tier : "observe";
+    var rel = fmtRelative(c.last_seen);
+    var options = Object.keys(TIER_LABEL).map(function (t) {
+      return '<option value="' + t + '"' + (t === tier ? " selected" : "") + ">"
+        + TIER_LABEL[t] + " (" + t + ")</option>";
+    }).join("");
+    return '<div class="row-item">'
+      + '<div class="grow">'
+      +   '<div class="name">' + esc(c.name || "دستگاه بدون نام")
+      +     ' <span class="tier-badge tier-' + tier + '">' + TIER_LABEL[tier] + "</span></div>"
+      +   '<div class="path">اثر انگشت: <span class="mono ltr" title="' + esc(c.fingerprint || "") + '">'
+      +     esc(shortFingerprint(c.fingerprint)) + "</span></div>"
+      +   '<div class="path">جفت‌سازی: ' + esc(fmtTime(c.paired_at))
+      +     " &nbsp;•&nbsp; آخرین فعالیت: " + esc(fmtTime(c.last_seen))
+      +     (rel ? " (" + esc(rel) + ")" : "") + "</div>"
+      + "</div>"
+      + '<label class="small muted">سطح دسترسی<br>'
+      +   '<select data-action="tier" data-idx="' + i + '" aria-label="سطح دسترسی">' + options + "</select></label>"
+      + '<button class="btn danger small-btn" data-action="revoke" data-idx="' + i + '">لغو دسترسی</button>'
+      + "</div>";
+  }).join("");
+}
+
+function renderRoots(roots) {
+  if (!sigChanged("roots", roots)) return;
+  $("rootsList").innerHTML = roots.length
+    ? roots.map(function (r, i) {
+        return '<div class="row-item"><div class="grow path mono ltr" style="text-align:left">'
+          + esc(r) + '</div>'
+          + '<button class="btn danger small-btn" data-action="root-remove" data-idx="' + i + '">حذف</button></div>';
+      }).join("")
+    : '<div class="empty">پوشه‌ای مجاز نشده است.</div>';
+}
+
+function renderProjects(projects) {
+  if (!sigChanged("projects", projects)) return;
+  $("projectsList").innerHTML = projects.length
+    ? projects.map(function (p, i) {
+        return '<div class="row-item"><div class="grow">'
+          + '<div class="name">' + esc(p.name || "") + "</div>"
+          + '<div class="path mono ltr" style="text-align:left">' + esc(p.path || "") + "</div></div>"
+          + '<button class="btn danger small-btn" data-action="project-remove" data-idx="' + i + '">حذف</button></div>';
+      }).join("")
+    : '<div class="empty">پروژه‌ای ثبت نشده است.</div>';
+}
+
+function renderRelay(relay) {
+  var connected = !!relay.connected;
+  ["relayDot", "relayCardDot"].forEach(function (id) {
+    $(id).className = "dot " + (connected ? "on" : "off");
+  });
+  $("relayPillText").textContent = connected ? "relay: متصل" : "relay: قطع";
+  $("relayCardText").textContent = connected
+    ? "متصل است" + (relay.url ? " — " : "")
+    : "متصل نیست";
+  if (connected && relay.url) {
+    var span = document.createElement("span");
+    span.className = "mono ltr small muted";
+    span.textContent = relay.url;
+    $("relayCardText").appendChild(span);
+  }
+  var err = $("relayError");
+  if (relay.last_error) {
+    err.hidden = false;
+    err.textContent = String(relay.last_error);
+  } else {
+    err.hidden = true;
+    err.textContent = "";
+  }
+  /* ورودی آدرس را هنگام تایپ کاربر بازنویسی نکن */
+  var input = $("relayUrlInput");
+  if (!relayUrlDirty && document.activeElement !== input && relay.url != null
+      && input.value !== String(relay.url)) {
+    input.value = String(relay.url);
+  }
+}
+
+function decisionClass(decision) {
+  var d = String(decision || "").toLowerCase();
+  if (/(allow|approv|ok|permit|مجاز|تأیید|تایید)/.test(d)) return "ok";
+  if (/(deny|denied|block|reject|refus|رد|مسدود|ممنوع)/.test(d)) return "no";
+  if (/(pend|wait|confirm|انتظار|تأییدیه)/.test(d)) return "wait";
+  return "other";
+}
+
+function renderAudit(audit) {
+  if (!sigChanged("audit", audit)) return;
+  var rows = audit.slice();
+  /* جدیدترین‌ها بالا: اگر زمان‌ها قابل‌خواندن‌اند بر اساس زمان مرتب کن */
+  var allParseable = rows.every(function (r) { return parseTime(r.ts) !== null; });
+  if (allParseable && rows.length > 1) {
+    rows.sort(function (a, b) { return parseTime(b.ts) - parseTime(a.ts); });
+  }
+  $("auditBody").innerHTML = rows.length
+    ? rows.map(function (r) {
+        return "<tr>"
+          + '<td class="time">' + esc(fmtTime(r.ts)) + "</td>"
+          + '<td><span class="mono ltr">' + esc(r.method || "") + "</span></td>"
+          + '<td><span class="decision ' + decisionClass(r.decision) + '">'
+          +   esc(r.decision || "—") + "</span></td>"
+          + '<td class="detail">' + esc(r.detail || "") + "</td>"
+          + "</tr>";
+      }).join("")
+    : '<tr><td colspan="4" class="empty">هنوز فعالیتی ثبت نشده است.</td></tr>';
+}
+
+/* ================= شمارش معکوس زنده ================= */
+function tickCountdowns() {
+  var now = Date.now();
+  document.querySelectorAll("[data-countdown-base]").forEach(function (el) {
+    var base = parseFloat(el.getAttribute("data-countdown-base")) || 0;
+    var at = parseFloat(el.getAttribute("data-countdown-at")) || now;
+    var remain = base - (now - at) / 1000;
+    var text = el.querySelector(".cd-text");
+    if (text) text.textContent = fmtCountdown(remain);
+    var chip = el.closest(".chip");
+    if (chip) chip.classList.toggle("urgent", remain <= 30);
+  });
+  document.querySelectorAll("[data-trust-until]").forEach(function (el) {
+    var until = parseFloat(el.getAttribute("data-trust-until")) || 0;
+    el.textContent = fmtRemainingMs(until - now);
+  });
+}
+setInterval(tickCountdowns, 1000);
+
+/* ================= poll ================= */
+var pollTimer = null;
+var polling = false;
+
+function showNetError(msg) {
+  $("netBannerText").textContent = msg;
+  $("netBanner").classList.add("show");
+}
+function hideNetError() { $("netBanner").classList.remove("show"); }
+
+function pollNow() {
+  if (polling) return;
+  polling = true;
+  api("GET", "/api/state").then(function (state) {
+    hideNetError();
+    if (state && typeof state === "object") render(state);
+  }).catch(function (err) {
+    /* خطای شبکه/سرور: بنر کوچک نشان بده ولی poll ادامه پیدا کند */
+    var hint = getToken() ? "" : " (توکن محلی در این صفحه نیست؛ پنل را از لینک خود agent باز کنید.)";
+    showNetError("ارتباط با agent محلی برقرار نشد: " + err.message + hint + " — تلاش دوباره ادامه دارد…");
+  }).then(function () {
+    polling = false;
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(pollNow, 2000);
+  });
+}
+
+/* ================= رویدادها ================= */
+$("pauseBtn").addEventListener("click", function () {
+  if (!lastState) return;
+  var next = !lastState.paused;
+  this.disabled = true;
+  post("/api/pause", { paused: next },
+    next ? "دسترسی Muse متوقف شد." : "دسترسی Muse دوباره فعال شد.");
+});
+
+document.querySelectorAll("[data-trust]").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    var minutes = parseInt(btn.getAttribute("data-trust"), 10) || 0;
+    post("/api/trust", { minutes: minutes },
+      minutes > 0
+        ? "اعتماد موقت برای " + faNum(minutes) + " دقیقه فعال شد."
+        : "اعتماد موقت لغو شد.");
+  });
+});
+
+/* دکمه‌های پویا (pending / pairing / clients / roots / projects) */
+document.addEventListener("click", function (ev) {
+  var btn = ev.target.closest("[data-action]");
+  if (!btn || btn.tagName === "SELECT") return;
+  var action = btn.getAttribute("data-action");
+  var idx = parseInt(btn.getAttribute("data-idx"), 10);
+  var state = lastState || {};
+
+  if (action === "approve" || action === "deny") {
+    var p = (state.pending || [])[idx];
+    if (!p) return;
+    btn.closest(".pending-actions").querySelectorAll("button")
+      .forEach(function (b) { b.disabled = true; });
+    post("/api/pending/" + encodeURIComponent(p.id) + "/" + action, {},
+      action === "approve" ? "درخواست تأیید شد." : "درخواست رد شد.");
+  } else if (action === "pair-start") {
+    btn.disabled = true;
+    post("/api/pair/start", {}, "کد جفت‌سازی ساخته شد؛ آن را فقط به Muse بدهید.");
+  } else if (action === "pair-cancel") {
+    post("/api/pair/cancel", {}, "کد جفت‌سازی لغو شد.");
+  } else if (action === "copy-code") {
+    copyText(state.pairing && state.pairing.code ? String(state.pairing.code) : "");
+  } else if (action === "revoke") {
+    var c = (state.clients || [])[idx];
+    if (!c) return;
+    if (!window.confirm("دسترسی دستگاه «" + (c.name || "بدون نام")
+        + "» لغو شود؟ برای اتصال دوباره باید از نو جفت‌سازی کند.")) return;
+    post("/api/clients/" + encodeURIComponent(c.fingerprint) + "/revoke", {},
+      "دسترسی دستگاه لغو شد.");
+  } else if (action === "root-remove") {
+    var root = (state.roots || [])[idx];
+    if (root == null) return;
+    post("/api/roots/remove", { path: root }, "پوشه از فهرست مجاز حذف شد.");
+  } else if (action === "project-remove") {
+    var proj = (state.projects || [])[idx];
+    if (!proj) return;
+    post("/api/projects/remove", { name: proj.name }, "پروژه حذف شد.");
+  }
+});
+
+document.addEventListener("change", function (ev) {
+  var sel = ev.target.closest('select[data-action="tier"]');
+  if (!sel || !lastState) return;
+  var idx = parseInt(sel.getAttribute("data-idx"), 10);
+  var c = (lastState.clients || [])[idx];
+  if (!c) return;
+  var tier = sel.value;
+  /* امضای clients را پاک کن تا بعد از پاسخ، فهرست با وضعیت واقعی تازه شود */
+  delete signatures.clients;
+  post("/api/clients/" + encodeURIComponent(c.fingerprint) + "/tier", { tier: tier },
+    "سطح دسترسی «" + (c.name || "دستگاه") + "» به «" + (TIER_LABEL[tier] || tier) + "» تغییر کرد.");
+});
+
+$("rootAddForm").addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var input = $("rootPathInput");
+  var path = input.value.trim();
+  if (!path) { toast("مسیر پوشه را وارد کنید.", "error"); input.focus(); return; }
+  post("/api/roots/add", { path: path }, "پوشه به فهرست مجاز افزوده شد.")
+    .then(function (ok) { if (ok) input.value = ""; });
+});
+
+$("projectAddForm").addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var name = $("projectNameInput").value.trim();
+  var path = $("projectPathInput").value.trim();
+  if (!name || !path) { toast("نام و مسیر پروژه هر دو لازم‌اند.", "error"); return; }
+  post("/api/projects/add", { name: name, path: path }, "پروژه افزوده شد.")
+    .then(function (ok) {
+      if (ok) { $("projectNameInput").value = ""; $("projectPathInput").value = ""; }
+    });
+});
+
+$("relayUrlInput").addEventListener("input", function () { relayUrlDirty = true; });
+$("relayForm").addEventListener("submit", function (ev) {
+  ev.preventDefault();
+  var url = $("relayUrlInput").value.trim();
+  var token = $("relayTokenInput").value;
+  post("/api/relay", { url: url, token: token }, "تنظیمات relay ذخیره شد.")
+    .then(function (ok) {
+      if (ok) { $("relayTokenInput").value = ""; relayUrlDirty = false; }
+    });
+});
+
+function copyText(text) {
+  if (!text) return;
+  function done() { toast("کد جفت‌سازی کپی شد.", "success"); }
+  function fallback() {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); done(); }
+    catch (e) { toast("کپی خودکار نشد؛ کد را دستی انتخاب و کپی کنید.", "error"); }
+    ta.remove();
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, fallback);
+  } else {
+    fallback();
+  }
+}
+
+/* شروع */
+pollNow();
+</script>
+</body>
+</html>

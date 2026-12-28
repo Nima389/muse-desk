@@ -1,0 +1,150 @@
+// 2B Desk — secure desktop companion agent.
+// Lets Muse work on this PC through a blind relay with end-to-end
+// encryption, local approval for dangerous actions, and an emergency stop.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod commands;
+mod crypto;
+mod json;
+mod net;
+mod platform;
+mod state;
+mod ui;
+
+use std::io::Write;
+use std::sync::Arc;
+
+fn early_log(msg: &str) {
+    // Log from the very first line of main(), before any state loading,
+    // so a startup crash on Windows always leaves a trace in agent.log.
+    let dir = state::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("agent.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false) {
+        let _ = std::fs::rename(&path, dir.join("agent.log.1"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "[{}] {}", state::now_ms(), msg);
+    }
+    eprintln!("{}", msg);
+}
+
+fn log_line(_shared: &Arc<state::Shared>, msg: &str) {
+    early_log(msg);
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        early_log(&format!("PANIC: {}", info));
+    }));
+    early_log(&format!(
+        "2B Desk {} starting (pid {})",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    ));
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("2BDesk {}", env!("CARGO_PKG_VERSION"));
+        early_log("version printed; exiting");
+        return;
+    }
+
+    #[cfg(windows)]
+    let already_running = platform::win::single_instance_already_running();
+    #[cfg(not(windows))]
+    let already_running = false;
+    early_log(&format!("single-instance check: already_running={}", already_running));
+
+    // A second launch must not rewrite config.json under the running
+    // instance; it only reads the panel token and opens the panel.
+    let shared = state::Shared::load_with_save(!already_running);
+    early_log("state loaded");
+    if already_running {
+        let _ = platform::open_target(&ui::ui_url(&shared));
+        early_log("second launch: panel opened; exiting");
+        return;
+    }
+
+    match ui::start_ui_server(shared.clone()) {
+        Ok(port) => log_line(&shared, &format!("2B Desk panel: http://127.0.0.1:{}", port)),
+        Err(e) => log_line(&shared, &format!("UI server failed: {}", e)),
+    }
+
+    net::start_pairing_loop(shared.clone());
+    net::start_client_manager(shared.clone());
+    shared.audit("agent", "started", &format!("version {}", env!("CARGO_PKG_VERSION")));
+
+    #[cfg(windows)]
+    {
+        // Open the panel on every manual launch so starting the app is
+        // never invisible: it has no main window, only a tray icon that
+        // Windows may hide in the overflow area.
+        match platform::open_target(&ui::ui_url(&shared)) {
+            Ok(()) => log_line(&shared, "panel opened in browser"),
+            Err(e) => log_line(&shared, &format!("opening panel in browser failed: {}", e)),
+        }
+        log_line(&shared, "entering tray message loop");
+        let shared_open = shared.clone();
+        let shared_pause = shared.clone();
+        let shared_paused = shared.clone();
+        let tray_ok = platform::win::run_tray(platform::win::TrayCallbacks {
+            on_open_ui: Box::new(move || {
+                let _ = platform::open_target(&ui::ui_url(&shared_open));
+            }),
+            on_toggle_pause: Box::new(move || {
+                let was_paused = shared_pause
+                    .inner
+                    .lock()
+                    .map(|st| st.paused)
+                    .unwrap_or(false);
+                if was_paused {
+                    shared_pause.resume();
+                } else {
+                    // Same emergency stop as the panel: deny pending
+                    // approvals and kill agent terminals, not just a flag.
+                    shared_pause.emergency_pause();
+                }
+                platform::notify(
+                    "2B Desk",
+                    if was_paused {
+                        "دسترسی Muse فعال شد"
+                    } else {
+                        "دسترسی Muse متوقف شد"
+                    },
+                );
+            }),
+            on_quit: Box::new(|| {
+                std::process::exit(0);
+            }),
+            is_paused: Box::new(move || {
+                shared_paused
+                    .inner
+                    .lock()
+                    .map(|st| st.paused)
+                    .unwrap_or(false)
+            }),
+        });
+        if !tray_ok {
+            log_line(&shared, "tray icon could not be created; agent keeps running without it");
+            platform::win::message_box(
+                "2B Desk",
+                "2B Desk is running and its panel was opened in your browser, \
+                 but the system-tray icon could not be created. \
+                 The agent stays active; close it from Task Manager if needed.",
+            );
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        // Headless/Linux (development & tests): print panel URL and park.
+        println!("2B Desk (headless) panel: {}", ui::ui_url(&shared));
+        println!("data dir: {}", shared.data_dir.display());
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
+}
