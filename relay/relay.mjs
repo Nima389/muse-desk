@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 2B Desk relay — a blind, in-memory mailbox store.
+// Muse Desk relay — a blind, in-memory mailbox store.
 //
 // The relay never interprets envelope contents. It only stores opaque JSON
 // envelopes under a mailbox id and hands them to whoever long-polls that
@@ -323,16 +323,16 @@ function main() {
     tls = { cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) };
   } else if (certPath || keyPath) {
     // Fail closed: a half-configured TLS setup must not silently serve HTTP.
-    console.error('2bdesk relay: TLS_CERT and TLS_KEY must be set together');
+    console.error('musedesk relay: TLS_CERT and TLS_KEY must be set together');
     process.exit(1);
   }
 
   const server = createRelayServer({ tls });
   server.listen(port, host, () => {
     const scheme = tls ? 'https' : 'http';
-    console.log(`2bdesk relay listening on ${scheme}://${host}:${port}`);
+    console.log(`musedesk relay listening on ${scheme}://${host}:${port}`);
     if (!process.env.RELAY_TOKEN) {
-      console.log('2bdesk relay: RELAY_TOKEN not set; mailbox access is unauthenticated');
+      console.log('musedesk relay: RELAY_TOKEN not set; mailbox access is unauthenticated');
     }
   });
   for (const signal of ['SIGINT', 'SIGTERM']) {

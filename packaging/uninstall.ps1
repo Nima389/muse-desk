@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Uninstall 2B Desk.
+    Uninstall Muse Desk.
 
 .DESCRIPTION
     Closes the running app, removes the Desktop and Start Menu shortcuts
@@ -35,7 +35,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$AppName      = '2B Desk'
+$AppName      = 'Muse Desk'
 $InstallDir   = Join-Path $env:LOCALAPPDATA '2BDesk'
 $DataDir      = Join-Path $env:APPDATA '2BDesk'
 $RunKeyPath   = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -111,7 +111,7 @@ try {
                 $proc.WaitForExit(5000) | Out-Null
             }
             catch {
-                throw "Could not close the running app (PID $($proc.Id)): $($_.Exception.Message)`nPlease close 2B Desk manually and try again."
+                throw "Could not close the running app (PID $($proc.Id)): $($_.Exception.Message)`nPlease close Muse Desk manually and try again."
             }
         }
         Start-Sleep -Milliseconds 500

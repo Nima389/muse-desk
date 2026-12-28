@@ -85,7 +85,7 @@ PORT=8787
 
 ```ini
 [Unit]
-Description=2B Desk Relay (blind, end-to-end encrypted)
+Description=Muse Desk Relay (blind, end-to-end encrypted)
 After=network-online.target
 Wants=network-online.target
 
@@ -162,11 +162,11 @@ sudo ufw status
 ### ۱. آماده‌سازی
 
 1. Node.js نسخه‌ی LTS را از سایت رسمی نصب کنید.
-2. پوشه‌ی `relay/` پروژه را مثلاً در `C:\2BDeskRelay` قرار دهید.
+2. پوشه‌ی `relay/` پروژه را مثلاً در `C:\MuseDeskRelay` قرار دهید.
 3. در همان پوشه وابستگی‌ها را نصب کنید:
 
 ```powershell
-cd C:\2BDeskRelay
+cd C:\MuseDeskRelay
 npm ci --omit=dev
 ```
 
@@ -184,14 +184,14 @@ npm ci --omit=dev
 
 1. **Task Scheduler** را باز کنید و **Create Task** را بزنید (نه Create Basic Task، تا گزینه‌های کامل را داشته باشید).
 2. در تب **General**:
-   - نام: `2B Desk Relay`
+   - نام: `Muse Desk Relay`
    - گزینه‌ی **Run whether user is logged on or not** را انتخاب کنید.
    - اگر لازم است، **Run with highest privileges** را هم فعال کنید؛ Relay به دسترسی مدیر نیاز ندارد، پس اگر بدون آن کار می‌کند، فعالش نکنید.
 3. در تب **Triggers**: یک تریگر **At startup** اضافه کنید.
 4. در تب **Actions**: اکشن **Start a program** با این مقادیر:
    - Program/script: مسیر کامل `node.exe` (مثلاً `C:\Program Files\nodejs\node.exe`)
    - Add arguments: `relay.mjs`
-   - Start in: `C:\2BDeskRelay`
+   - Start in: `C:\MuseDeskRelay`
 5. در تب **Settings**:
    - گزینه‌ی **If the task fails, restart every** را روی ۱ دقیقه و تعداد تلاش را مثلاً ۳ بار بگذارید.
    - مطمئن شوید گزینه‌ی توقف خودکار بعد از چند روز («Stop the task if it runs longer than») غیرفعال است.
@@ -203,7 +203,7 @@ npm ci --omit=dev
 
 اگر ترجیح می‌دهید Relay مثل یک سرویس واقعی ویندوز مدیریت شود (شروع خودکار، راه‌اندازی مجدد هنگام کرش، کنترل با `services.msc`)، از یک wrapper شناخته‌شده برای اجرای برنامه‌ی Node به‌صورت سرویس استفاده کنید و آن را طوری تنظیم کنید که:
 
-- دستور اجرا `node relay.mjs` با پوشه‌ی کاری `C:\2BDeskRelay` باشد،
+- دستور اجرا `node relay.mjs` با پوشه‌ی کاری `C:\MuseDeskRelay` باشد،
 - متغیرهای محیطی `RELAY_TOKEN`، `HOST` و `PORT` به سرویس برسند،
 - شروع سرویس **Automatic** و بازیابی هنگام خطا **Restart the service** باشد.
 
@@ -219,8 +219,8 @@ Relay روی ویندوز هم نباید بدون TLS روی اینترنت ب�
 قواعد فایروال ویندوز (PowerShell با دسترسی Administrator) برای حالت reverse proxy:
 
 ```powershell
-New-NetFirewallRule -DisplayName '2B Desk Relay HTTPS' -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow
-New-NetFirewallRule -DisplayName '2B Desk Relay HTTP (ACME/redirect)' -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow
+New-NetFirewallRule -DisplayName 'Muse Desk Relay HTTPS' -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow
+New-NetFirewallRule -DisplayName 'Muse Desk Relay HTTP (ACME/redirect)' -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow
 ```
 
 پورت داخلی Relay (۸۷۸۷) را در فایروال باز نکنید؛ فقط reverse proxy روی همان ماشین باید به آن برسد. پورت مدیریت از راه دور (RDP) را هم تا حد امکان محدود کنید (مثلاً فقط از IP خودتان، اگر IP ثابت دارید) و برای حساب مدیر رمز قوی بگذارید.

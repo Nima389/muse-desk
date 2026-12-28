@@ -1,4 +1,4 @@
-2B Desk 0.1.0 - Installation
+Muse Desk 0.1.0 - Installation
 ============================
 
 Requirements
@@ -26,7 +26,7 @@ Install
 
 First run
 ---------
-- 2B Desk runs in the system tray (next to the clock). Click its tray
+- Muse Desk runs in the system tray (next to the clock). Click its tray
   icon to open the local control panel; the panel link contains a
   security token, so opening the panel address directly will not work.
 - In the panel you can review allowed folders, access levels, pairing,

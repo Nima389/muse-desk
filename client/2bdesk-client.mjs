@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 2B Desk client (Muse side).
+// Muse Desk client (Muse side).
 //
 // Pairs with the Windows desktop agent through a blind relay, then sends
 // end-to-end encrypted commands and waits for encrypted responses. The
@@ -689,7 +689,7 @@ async function callMethodLocked({
 
 // -------------------------------------------------------------------- CLI
 
-const USAGE = `2B Desk client
+const USAGE = `Muse Desk client
 
 Usage:
   2bdesk-client pair --relay URL --code CODE [--name Muse] [--relay-token T] [--timeout 120]

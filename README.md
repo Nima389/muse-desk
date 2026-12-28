@@ -1,4 +1,6 @@
-# 2B Desk
+![Muse Desk](assets/banner.png)
+
+# Muse Desk
 
 A secure desktop companion agent for Windows that lets Muse work on your
 PC — terminal, files, processes, windows and system info — through a blind

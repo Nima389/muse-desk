@@ -1,4 +1,4 @@
-// Tests for the 2B Desk blind relay + Muse-side client.
+// Tests for the Muse Desk blind relay + Muse-side client.
 // Run from the repo root:  node --test tests/relay-client.test.mjs
 //
 // A simulated desktop agent (in-process) speaks the exact wire protocol:

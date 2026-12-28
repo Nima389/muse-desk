@@ -1,6 +1,6 @@
-# 2B Desk Relay
+# Muse Desk Relay
 
-Blind in-memory mailbox relay for 2B Desk. The relay stores and forwards
+Blind in-memory mailbox relay for Muse Desk. The relay stores and forwards
 opaque encrypted envelopes between the Muse-side client and the Windows
 desktop agent. **It cannot see command or response contents** — payloads are
 end-to-end encrypted (X25519 + ChaCha20-Poly1305) between the two peers.

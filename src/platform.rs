@@ -76,7 +76,7 @@ pub fn process_list() -> Vec<Value> {
 #[allow(dead_code)]
 pub fn kill_process(pid: u32) -> Result<(), String> {
     if pid == std::process::id() {
-        return Err("نمی‌توان خود 2B Desk را بست".into());
+        return Err("نمی‌توان خود Muse Desk را بست".into());
     }
     #[cfg(windows)]
     {
@@ -1193,7 +1193,7 @@ pub mod win {
                     let mut tp = TokenPrivileges { count: 1, luid, attrs: 0x00000002 };
                     AdjustTokenPrivileges(token, 0, &mut tp, 0, std::ptr::null_mut(), std::ptr::null_mut());
                     CloseHandle(token);
-                    let msg = wide("2B Desk: shutdown requested by Muse with local approval");
+                    let msg = wide("Muse Desk: shutdown requested by Muse with local approval");
                     let ok = InitiateSystemShutdownExW(
                         std::ptr::null(),
                         msg.as_ptr(),
@@ -1291,7 +1291,7 @@ pub mod win {
             .and_then(|g| g.as_ref().map(|cb| (cb.is_paused)()))
             .unwrap_or(false);
         let items: [(usize, &str); 3] = [
-            (1, "باز کردن پنل 2B Desk"),
+            (1, "باز کردن پنل Muse Desk"),
             (2, if paused { "فعال‌سازی دسترسی Muse" } else { "توقف اضطراری دسترسی" }),
             (3, "خروج"),
         ];
@@ -1352,7 +1352,7 @@ pub mod win {
             cls.wnd_proc = Some(tray_wnd_proc);
             cls.class_name = class_name.as_ptr();
             RegisterClassW(&cls);
-            let title = wide("2B Desk");
+            let title = wide("Muse Desk");
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
@@ -1372,7 +1372,7 @@ pub mod win {
             data.flags = 0x00000001 | 0x00000002 | 0x00000004; // MESSAGE|ICON|TIP
             data.callback_message = WM_TRAY;
             data.icon = LoadIconW(std::ptr::null_mut(), 32512usize as *const u16); // IDI_APPLICATION
-            let tip: Vec<u16> = "2B Desk — دسترسی Muse".encode_utf16().take(127).collect();
+            let tip: Vec<u16> = "Muse Desk — دسترسی Muse".encode_utf16().take(127).collect();
             data.tip[..tip.len()].copy_from_slice(&tip);
             if Shell_NotifyIconW(0, &mut data) == 0 {
                 // NIM_ADD failed: no tray icon would ever appear, so the
@@ -1381,8 +1381,8 @@ pub mod win {
                 return false;
             }
             tray_notify(
-                "2B Desk",
-                "2B Desk is running in the system tray. Click its icon to open the panel.",
+                "Muse Desk",
+                "Muse Desk is running in the system tray. Click its icon to open the panel.",
             );
             // Ctrl+Alt+P emergency pause toggle
             RegisterHotKey(hwnd, 1, 0x0002 | 0x0001, 0x50);

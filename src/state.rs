@@ -695,7 +695,7 @@ impl Shared {
                 },
             );
         }
-        crate::platform::notify("2B Desk — درخواست تأیید", summary);
+        crate::platform::notify("Muse Desk — درخواست تأیید", summary);
         self.audit(method, "approval-requested", summary);
         let approved = rx
             .recv_timeout(std::time::Duration::from_secs(90))

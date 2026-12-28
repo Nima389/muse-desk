@@ -173,7 +173,7 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
                 shared.audit(method, "denied-tier", &summary(method, params));
                 return Err(err(
                     "permission_denied",
-                    "سطح دسترسی این دستگاه فقط مشاهده است؛ از پنل 2B Desk آن را ارتقا دهید",
+                    "سطح دسترسی این دستگاه فقط مشاهده است؛ از پنل Muse Desk آن را ارتقا دهید",
                 ));
             }
         }
@@ -182,7 +182,7 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
                 shared.audit(method, "denied-tier", &summary(method, params));
                 return Err(err(
                     "permission_denied",
-                    "سطح دسترسی این دستگاه فقط مشاهده است؛ از پنل 2B Desk آن را ارتقا دهید",
+                    "سطح دسترسی این دستگاه فقط مشاهده است؛ از پنل Muse Desk آن را ارتقا دهید",
                 ));
             }
             let auto = trust_active && tier == Tier::Trusted;
@@ -348,7 +348,7 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
             Ok(Value::obj(vec![("opened", Value::from(path.to_string_lossy().to_string()))]))
         }
         "notify.send" => {
-            let title = params.get("title").and_then(|v| v.as_str()).unwrap_or("2B Desk");
+            let title = params.get("title").and_then(|v| v.as_str()).unwrap_or("Muse Desk");
             let body = param_str(params, "body")?;
             let delivered = platform::notify(title, body);
             Ok(Value::obj(vec![("delivered", Value::from(delivered))]))

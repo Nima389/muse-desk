@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Install 2B Desk without administrator rights.
+    Install Muse Desk without administrator rights.
 
 .DESCRIPTION
     Copies 2BDesk.exe and the files next to it from this script's folder
@@ -29,7 +29,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$AppName      = '2B Desk'
+$AppName      = 'Muse Desk'
 $ExeName      = '2BDesk.exe'
 $InstallDir   = Join-Path $env:LOCALAPPDATA '2BDesk'
 $SourceDir    = $PSScriptRoot
@@ -54,7 +54,7 @@ function Stop-RunningApp {
         }
     if (-not $processes) { return }
 
-    Write-Step '2B Desk is running; closing it...'
+    Write-Step 'Muse Desk is running; closing it...'
     foreach ($proc in $processes) {
         try {
             if ($proc.MainWindowHandle -ne 0) {
@@ -65,7 +65,7 @@ function Stop-RunningApp {
             $proc.WaitForExit(5000) | Out-Null
         }
         catch {
-            throw "Could not close the running app (PID $($proc.Id)): $($_.Exception.Message)`nPlease close 2B Desk manually and run this script again."
+            throw "Could not close the running app (PID $($proc.Id)): $($_.Exception.Message)`nPlease close Muse Desk manually and run this script again."
         }
     }
     Start-Sleep -Milliseconds 500
@@ -151,12 +151,22 @@ try {
         (Join-Path ([Environment]::GetFolderPath('Programs')) "$AppName.lnk")
     )
 
+    # Remove shortcuts left by the old "2B Desk" name.
+    foreach ($oldShortcut in @(
+        (Join-Path ([Environment]::GetFolderPath('Desktop')) '2B Desk.lnk'),
+        (Join-Path ([Environment]::GetFolderPath('Programs')) '2B Desk.lnk')
+    )) {
+        if (Test-Path -LiteralPath $oldShortcut) {
+            Remove-Item -LiteralPath $oldShortcut -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     foreach ($shortcutPath in $shortcutTargets) {
         try {
             $shortcut = $shell.CreateShortcut($shortcutPath)
             $shortcut.TargetPath       = $installedExe
             $shortcut.WorkingDirectory = $InstallDir
-            $shortcut.Description      = '2B Desk - local desktop agent'
+            $shortcut.Description      = 'Muse Desk - local desktop agent'
             $shortcut.IconLocation     = "$installedExe,0"
             $shortcut.Save()
             Write-Ok $shortcutPath
@@ -176,7 +186,7 @@ try {
     }
     else {
         Write-Host ''
-        $answer = Read-Host 'Start 2B Desk automatically when you sign in to Windows? [y/N] (default: No)'
+        $answer = Read-Host 'Start Muse Desk automatically when you sign in to Windows? [y/N] (default: No)'
         if ($answer -match '^(y|yes)$') {
             $wantAutostart = $true
         }
@@ -214,12 +224,12 @@ try {
     Write-Host "Install folder: $InstallDir"
 
     if (-not $NoLaunch) {
-        Write-Step 'Starting 2B Desk...'
+        Write-Step 'Starting Muse Desk...'
         $proc = Start-Process -FilePath $installedExe -WorkingDirectory $InstallDir -PassThru
         Start-Sleep -Seconds 3
         $proc.Refresh()
         if ($proc.HasExited) {
-            Write-Warning "2B Desk exited right after starting (exit code $($proc.ExitCode))."
+            Write-Warning "Muse Desk exited right after starting (exit code $($proc.ExitCode))."
             $logPath = Join-Path $env:APPDATA '2BDesk\agent.log'
             if (Test-Path -LiteralPath $logPath) {
                 Write-Host "Last lines of $logPath :"
@@ -230,13 +240,13 @@ try {
             }
         }
         else {
-            Write-Ok "2B Desk is running (PID $($proc.Id)); the panel should open in your browser."
+            Write-Ok "Muse Desk is running (PID $($proc.Id)); the panel should open in your browser."
         }
     }
 
     Write-Host ''
     Write-Host 'Next steps:' -ForegroundColor White
-    Write-Host '  1. Click the 2B Desk icon in the system tray (next to the clock)'
+    Write-Host '  1. Click the Muse Desk icon in the system tray (next to the clock)'
     Write-Host '     to open the local panel with its security-token link. Opening'
     Write-Host '     the panel address directly without that link will not work,'
     Write-Host '     for security reasons.'

@@ -2,7 +2,7 @@
 name = "twobdesk"
 version = "0.1.0"
 edition = "2021"
-description = "2B Desk - secure desktop companion agent for Muse (Windows)"
+description = "Muse Desk - secure desktop companion agent for Muse (Windows)"
 license = "MIT"
 
 [[bin]]

@@ -1,4 +1,4 @@
-// 2B Desk — secure desktop companion agent.
+// Muse Desk — secure desktop companion agent.
 // Lets Muse work on this PC through a blind relay with end-to-end
 // encryption, local approval for dangerous actions, and an emergency stop.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -38,13 +38,13 @@ fn main() {
         early_log(&format!("PANIC: {}", info));
     }));
     early_log(&format!(
-        "2B Desk {} starting (pid {})",
+        "Muse Desk {} starting (pid {})",
         env!("CARGO_PKG_VERSION"),
         std::process::id()
     ));
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
-        println!("2BDesk {}", env!("CARGO_PKG_VERSION"));
+        println!("MuseDesk {}", env!("CARGO_PKG_VERSION"));
         early_log("version printed; exiting");
         return;
     }
@@ -66,7 +66,7 @@ fn main() {
     }
 
     match ui::start_ui_server(shared.clone()) {
-        Ok(port) => log_line(&shared, &format!("2B Desk panel: http://127.0.0.1:{}", port)),
+        Ok(port) => log_line(&shared, &format!("Muse Desk panel: http://127.0.0.1:{}", port)),
         Err(e) => log_line(&shared, &format!("UI server failed: {}", e)),
     }
 
@@ -105,7 +105,7 @@ fn main() {
                     shared_pause.emergency_pause();
                 }
                 platform::notify(
-                    "2B Desk",
+                    "Muse Desk",
                     if was_paused {
                         "دسترسی Muse فعال شد"
                     } else {
@@ -127,8 +127,8 @@ fn main() {
         if !tray_ok {
             log_line(&shared, "tray icon could not be created; agent keeps running without it");
             platform::win::message_box(
-                "2B Desk",
-                "2B Desk is running and its panel was opened in your browser, \
+                "Muse Desk",
+                "Muse Desk is running and its panel was opened in your browser, \
                  but the system-tray icon could not be created. \
                  The agent stays active; close it from Task Manager if needed.",
             );
@@ -141,7 +141,7 @@ fn main() {
     #[cfg(not(windows))]
     {
         // Headless/Linux (development & tests): print panel URL and park.
-        println!("2B Desk (headless) panel: {}", ui::ui_url(&shared));
+        println!("Muse Desk (headless) panel: {}", ui::ui_url(&shared));
         println!("data dir: {}", shared.data_dir.display());
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));

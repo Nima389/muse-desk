@@ -625,7 +625,7 @@ fn handle_pair_hello(shared: &Arc<Shared>, pair_key: &[u8; 32], mailbox: &str, h
         }
         shared.save();
         shared.audit("pairing", "paired", &summary);
-        crate::platform::notify("2B Desk", &format!("دستگاه {} جفت شد", client_name));
+        crate::platform::notify("Muse Desk", &format!("دستگاه {} جفت شد", client_name));
         Value::obj(vec![
             ("type", Value::from("pair_accept")),
             ("device_pub", Value::from(b64_encode(&device_pub))),
