@@ -12,7 +12,7 @@ A secure desktop companion agent for Windows that lets Muse work on your
 PC — terminal, files, processes, windows and system info — through a blind
 relay with end-to-end encryption and local approval for dangerous actions.
 
-> Persian documentation: [README.fa.md](README.fa.md) ·
+> نسخه فارسی: [README.fa.md](README.fa.md) ·
 > Changes: [CHANGELOG.md](CHANGELOG.md)
 
 ## How it works
