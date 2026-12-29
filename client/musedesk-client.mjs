@@ -38,8 +38,13 @@
 //   (AAD "2bdesk/v1/c2a", envelope v1):
 //     {"type":"hello","proto":2,"eph_pub":b64,"nonce":b64(16),"ts":ms,"seq":n}
 //   Agent replies on the static mailbox:
-//     {"type":"hello_ack","proto":2,"eph_pub":b64,"nonce":b64(16),...}
-//     or {"type":"hello_reject","reason":...}
+//     {"type":"hello_ack","proto":2,"eph_pub":b64,"nonce":b64(16),
+//      "hello_seq":n,"client_nonce":b64(16),...}
+//     or {"type":"hello_reject","reason":...,"hello_seq":n,
+//         "client_nonce":b64(16)}
+//   The hello_seq/client_nonce echo correlates the ack to its hello:
+//   acks for hellos queued in the relay during an agent outage are
+//   skipped, not mistaken for the current hello's ack.
 //   Derivation (must match agent src/state.rs derive_session_v2):
 //     transcript = sha256("musedesk/transcript/v2" || client_pub ||
 //       device_pub || client_eph_pub || agent_eph_pub || client_nonce ||
@@ -535,7 +540,13 @@ async function proxyFetch(urlString, { method, headers, body, signal }) {
         port: targetPort,
         path: url.pathname + url.search,
         method,
-        headers: { ...headers, host: url.host },
+        headers: {
+          ...headers,
+          host: url.host,
+          ...(body !== undefined
+            ? { 'content-length': Buffer.byteLength(body) }
+            : {}),
+        },
         agent: false,
         createConnection: () => socket,
         signal,
@@ -594,6 +605,14 @@ export function postEnvelope(relay, mailbox, envelope, token) {
   });
 }
 
+/** Deepnote gateway 504s on long polls; cap wait there. */
+export function pollWaitCapSeconds(relay) {
+  return String(relay).includes('deepnoteproject.com') ? 5 : 25;
+}
+export function isTransientRelayError(err) {
+  return /relay responded (502|503|504)\b/.test(String(err?.message ?? err));
+}
+
 export function pollOnce(relay, mailbox, after, waitSeconds, token, signal) {
   const query = `?wait=${waitSeconds}&after=${after}`;
   return relayRequest(relay, `/v1/mailbox/${mailbox}/messages${query}`, { token, signal });
@@ -609,10 +628,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 async function pollUntil(relay, mailbox, token, startCursor, deadlineMs, onMessage) {
   let cursor = startCursor;
+  let transientFailures = 0;
   for (;;) {
     const remainingMs = deadlineMs - Date.now();
     if (remainingMs <= 0) return { value: undefined, cursor };
-    const waitSeconds = Math.max(0, Math.min(25, Math.floor(remainingMs / 1000)));
+    const waitSeconds = Math.max(
+      0,
+      Math.min(pollWaitCapSeconds(relay), Math.floor(remainingMs / 1000)),
+    );
     let page;
     try {
       page = await pollOnce(
@@ -627,8 +650,16 @@ async function pollUntil(relay, mailbox, token, startCursor, deadlineMs, onMessa
       if ((err.name === 'AbortError' || err.name === 'TimeoutError') && Date.now() >= deadlineMs) {
         return { value: undefined, cursor };
       }
+      // Transient gateway errors (Deepnote 504 etc.): keep cursor,
+      // back off, retry until the deadline.
+      if (isTransientRelayError(err) && Date.now() < deadlineMs) {
+        const backoff = Math.min(5000, 1000 * 2 ** transientFailures++);
+        await sleep(Math.min(backoff, Math.max(0, deadlineMs - Date.now())));
+        continue;
+      }
       throw err;
     }
+    transientFailures = 0;
     const messages = page.messages ?? [];
     for (const message of messages) {
       cursor = message.cursor;
@@ -877,7 +908,20 @@ export class ClientSession {
           if (msg.seq !== env.seq) return undefined;
           if (!Number.isInteger(msg.seq) || msg.seq <= state.seq_in) return undefined;
           state.seq_in = msg.seq;
-          if (msg.type === 'hello_ack' || msg.type === 'hello_reject') return msg;
+          if (msg.type === 'hello_ack' || msg.type === 'hello_reject') {
+            // Correlation: after an agent outage, acks for hellos queued
+            // in the relay sit ahead of this hello's ack. Accepting one
+            // derives a session from the wrong ephemeral keys and the
+            // command goes to a mailbox nobody polls. Agents echo the
+            // hello seq + client nonce; skip acks that are not ours.
+            // Acks without the echo come from older agents: accept.
+            const correlated =
+              msg.hello_seq === undefined && msg.client_nonce === undefined
+                ? true
+                : msg.hello_seq === seq &&
+                  msg.client_nonce === clientNonce.toString('base64');
+            if (correlated) return msg;
+          }
           return undefined;
         },
       );

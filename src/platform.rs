@@ -248,6 +248,58 @@ pub fn clipboard_write(text: &str) -> Result<(), String> {
     }
 }
 
+/// Tray menu / tooltip / balloon strings, following the panel language.
+pub struct TrayTexts {
+    pub open_panel: &'static str,
+    pub toggle_popup: &'static str,
+    pub emergency_stop: &'static str,
+    pub resume: &'static str,
+    pub exit: &'static str,
+    pub tooltip: &'static str,
+    pub running_balloon: &'static str,
+    pub resumed_balloon: &'static str,
+    pub stopped_balloon: &'static str,
+}
+
+pub fn tray_texts(language: &str) -> TrayTexts {
+    if language == "en" {
+        TrayTexts {
+            open_panel: "Open Muse Desk panel",
+            toggle_popup: "Show/hide popup window",
+            emergency_stop: "Emergency stop access",
+            resume: "Resume Muse access",
+            exit: "Exit",
+            tooltip: "Muse Desk — Muse access",
+            running_balloon: "Muse Desk is running in the system tray. Click its icon to open the panel.",
+            resumed_balloon: "Muse access resumed",
+            stopped_balloon: "Muse access stopped",
+        }
+    } else {
+        TrayTexts {
+            open_panel: "باز کردن پنل Muse Desk",
+            toggle_popup: "نمایش/پنهان کردن پنجره شناور",
+            emergency_stop: "توقف اضطراری دسترسی",
+            resume: "فعال‌سازی دسترسی Muse",
+            exit: "خروج",
+            tooltip: "Muse Desk — دسترسی Muse",
+            running_balloon: "Muse Desk در سینی سیستم در حال اجراست. برای باز کردن پنل روی آیکن آن کلیک کنید.",
+            resumed_balloon: "دسترسی Muse فعال شد",
+            stopped_balloon: "دسترسی Muse متوقف شد",
+        }
+    }
+}
+
+/// (command id, label) pairs for the tray menu in the given language.
+pub fn tray_labels(language: &str, paused: bool) -> [(usize, &'static str); 4] {
+    let t = tray_texts(language);
+    [
+        (1, t.open_panel),
+        (4, t.toggle_popup),
+        (2, if paused { t.resume } else { t.emergency_stop }),
+        (3, t.exit),
+    ]
+}
+
 pub fn notify(title: &str, body: &str) -> bool {
     #[cfg(windows)]
     {
@@ -1826,6 +1878,9 @@ pub mod win {
         pub on_toggle_popup: Box<dyn Fn() + Send>,
         pub on_quit: Box<dyn Fn() + Send>,
         pub is_paused: Box<dyn Fn() -> bool + Send>,
+        /// Current panel language ("fa"/"en"); read each time the menu
+        /// is shown so language changes apply without a restart.
+        pub language: Box<dyn Fn() -> String + Send>,
     }
 
     const WM_TRAY: u32 = 0x0400 + 1; // WM_APP+1
@@ -1889,17 +1944,15 @@ pub mod win {
         if menu.is_null() {
             return;
         }
-        let paused = TRAY_CALLBACKS
+        let (paused, language) = TRAY_CALLBACKS
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|cb| (cb.is_paused)()))
-            .unwrap_or(false);
-        let items: [(usize, &str); 4] = [
-            (1, "باز کردن پنل Muse Desk"),
-            (4, "نمایش/پنهان کردن پنجره شناور"),
-            (2, if paused { "فعال‌سازی دسترسی Muse" } else { "توقف اضطراری دسترسی" }),
-            (3, "خروج"),
-        ];
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|cb| ((cb.is_paused)(), (cb.language)()))
+            })
+            .unwrap_or((false, "fa".to_string()));
+        let items = super::tray_labels(&language, paused);
         for (id, text) in items {
             let w = wide(text);
             AppendMenuW(menu, 0, id, w.as_ptr());
@@ -1983,7 +2036,13 @@ pub mod win {
             } else {
                 embedded
             };
-            let tip: Vec<u16> = "Muse Desk — دسترسی Muse".encode_utf16().take(127).collect();
+            let language = TRAY_CALLBACKS
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|cb| (cb.language)()))
+                .unwrap_or_else(|| "fa".to_string());
+            let texts = super::tray_texts(&language);
+            let tip: Vec<u16> = texts.tooltip.encode_utf16().take(127).collect();
             data.tip[..tip.len()].copy_from_slice(&tip);
             if Shell_NotifyIconW(0, &mut data) == 0 {
                 // NIM_ADD failed: no tray icon would ever appear, so the
@@ -1991,10 +2050,7 @@ pub mod win {
                 // app looking like it did nothing.
                 return false;
             }
-            tray_notify(
-                "Muse Desk",
-                "Muse Desk is running in the system tray. Click its icon to open the panel.",
-            );
+            tray_notify("Muse Desk", texts.running_balloon);
             // Ctrl+Alt+P emergency pause toggle
             RegisterHotKey(hwnd, 1, 0x0002 | 0x0001, 0x50);
             let mut msg: Msg = std::mem::zeroed();
@@ -2055,5 +2111,21 @@ mod panel_open_tests {
         );
         assert_eq!(choose_panel_app(&cands, |_| false), None);
         assert_eq!(choose_panel_app(&[], |_| true), None);
+    }
+
+    #[test]
+    fn tray_labels_follow_language() {
+        let en = tray_labels("en", false);
+        assert_eq!(en[0], (1, "Open Muse Desk panel"));
+        assert_eq!(en[2], (2, "Emergency stop access"));
+        assert_eq!(en[3], (3, "Exit"));
+        assert_eq!(tray_labels("en", true)[2].1, "Resume Muse access");
+        let fa = tray_labels("fa", false);
+        assert_eq!(fa[0].1, "باز کردن پنل Muse Desk");
+        assert_eq!(fa[3].1, "خروج");
+        assert_eq!(tray_labels("fa", true)[2].1, "فعال‌سازی دسترسی Muse");
+        // Unknown language falls back to Persian, like the popup.
+        assert_eq!(tray_labels("xx", false)[3].1, "خروج");
+        assert!(tray_texts("en").tooltip.contains("Muse access"));
     }
 }

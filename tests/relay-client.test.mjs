@@ -28,6 +28,8 @@ import {
   seqNonce,
   postEnvelope,
   pollOnce,
+  pollWaitCapSeconds,
+  isTransientRelayError,
   pair,
   uploadFile,
   downloadFile,
@@ -440,7 +442,13 @@ class FakeAgent {
     const seq = ++this.seqOut;
     let msg;
     if (!this.v2Enabled || hello.proto !== 2) {
-      msg = { type: 'hello_reject', reason: 'unsupported proto', seq };
+      msg = {
+        type: 'hello_reject',
+        reason: 'unsupported proto',
+        hello_seq: hello.seq,
+        client_nonce: hello.nonce,
+        seq,
+      };
     } else {
       const ephemeral = generateX25519KeyPair();
       const agentNonce = crypto.randomBytes(16);
@@ -464,6 +472,8 @@ class FakeAgent {
         version: '0.2.0',
         epoch_messages: 100,
         session_max_age_s: 3600,
+        hello_seq: hello.seq,
+        client_nonce: hello.nonce,
         seq,
       };
     }
@@ -933,6 +943,62 @@ test('v2 hello fallback: v1 agent still works, session stays v1', async (t) => {
   assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).last_protocol, 1);
 });
 
+test('v2 hello: stale ack/reject from relay backlog are skipped', async (t) => {
+  // Regression: while the agent was unreachable (e.g. VPN blocking the
+  // relay), client hellos queued in the relay. On reconnect the agent
+  // answered every queued hello, so stale hello_ack/hello_reject
+  // envelopes sat in the client mailbox ahead of the ack for the
+  // current hello. The client accepted the first ack it saw, derived a
+  // session from the wrong ephemeral keys, and sent the command to a
+  // mailbox nobody polls -> timeout, once per queued ack.
+  const { agent, statePath } = await pairedSetup(t, { v2: true });
+  const staleAckSeq = ++agent.seqOut;
+  const staleEph = generateX25519KeyPair();
+  await postEnvelope(
+    agent.relay,
+    agent.session.mailboxClient,
+    encryptEnvelope(
+      agent.session.kA2C,
+      A2C_AAD,
+      {
+        type: 'hello_ack',
+        proto: 2,
+        eph_pub: staleEph.publicRaw.toString('base64'),
+        nonce: crypto.randomBytes(16).toString('base64'),
+        hello_seq: 1,
+        client_nonce: Buffer.alloc(16, 7).toString('base64'),
+        seq: staleAckSeq,
+      },
+      { seq: staleAckSeq, from: 'agent', nonce: seqNonce(staleAckSeq) },
+    ),
+    agent.token,
+  );
+  const staleRejectSeq = ++agent.seqOut;
+  await postEnvelope(
+    agent.relay,
+    agent.session.mailboxClient,
+    encryptEnvelope(
+      agent.session.kA2C,
+      A2C_AAD,
+      {
+        type: 'hello_reject',
+        reason: 'stale hello',
+        hello_seq: 2,
+        client_nonce: Buffer.alloc(16, 9).toString('base64'),
+        seq: staleRejectSeq,
+      },
+      { seq: staleRejectSeq, from: 'agent', nonce: seqNonce(staleRejectSeq) },
+    ),
+    agent.token,
+  );
+
+  const run = await runCli(['call', 'echo', '{"x":3}', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { method: 'echo', params: { x: 3 } });
+  assert.deepEqual(agent.methods, ['echo']);
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).last_protocol, 2);
+});
+
 test('chunk upload/download roundtrip over v2, resume, truncate restart', async (t) => {
   const { agent, tmpDir, statePath } = await pairedSetup(t, { v2: true });
   assert.equal(CHUNK_SIZE, 512 * 1024);
@@ -1085,4 +1151,12 @@ test('panel i18n fa/en key parity', async () => {
   const en = enAll.slice(0, enAll.indexOf('\n};'));
   const keys = (s) => new Set([...s.matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
   assert.deepEqual([...keys(fa)].sort(), [...keys(en)].sort());
+});
+
+test('deepnote poll cap + transient gateway classification', () => {
+  assert.equal(pollWaitCapSeconds('https://x.prod-ue1.deepnoteproject.com'), 5);
+  assert.equal(pollWaitCapSeconds('https://relay.example.com'), 25);
+  assert.ok(isTransientRelayError(new Error('relay responded 504: <html>')));
+  assert.ok(isTransientRelayError(new Error('relay responded 502: bad gateway')));
+  assert.ok(!isTransientRelayError(new Error('relay responded 401: unauthorized')));
 });

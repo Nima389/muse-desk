@@ -509,6 +509,7 @@
           <select id="relayPresetSelect">
             <option value="custom" data-i18n="presetCustom">سفارشی (سرور خودم)</option>
             <option value="deepnote" data-i18n="presetDeepnote">relay عمومی Deepnote</option>
+            <option value="cloudflare" data-i18n="presetCloudflare">relay عمومی Cloudflare</option>
           </select>
         </div>
         <div class="guide" id="relayGuide"></div>
@@ -748,8 +749,10 @@ const STRINGS = {
     relayPreset: "نوع relay",
     presetCustom: "سفارشی (سرور خودم)",
     presetDeepnote: "relay عمومی Deepnote",
+    presetCloudflare: "relay عمومی Cloudflare",
     presetCustomGuide: "relay روی سرور خودتان اجرا می‌شود؛ آدرس و توکن آن را پایین وارد کنید.",
     presetDeepnoteGuide: "relay عمومی روی Deepnote اجرا می‌شود و نیازی به سرور شخصی ندارید: اول در سایت ساخت توکن، یک توکن بسازید، بعد آدرس relay و همان توکن را پایین بچسبانید و ذخیره کنید.",
+    presetCloudflareGuide: "relay عمومی روی Cloudflare Workers اجرا می‌شود و همیشه روشن است: اول در سایت ساخت توکن، یک توکن بسازید، بعد آدرس relay و همان توکن را پایین بچسبانید و ذخیره کنید.",
     relayUrl: "آدرس relay",
     relayToken: "توکن relay",
     relayTokenPlaceholder: "توکن (می‌تواند خالی باشد)",
@@ -940,8 +943,10 @@ const STRINGS = {
     relayPreset: "Relay type",
     presetCustom: "Custom (my own server)",
     presetDeepnote: "Deepnote public relay",
+    presetCloudflare: "Cloudflare public relay",
     presetCustomGuide: "The relay runs on your own server; enter its address and token below.",
     presetDeepnoteGuide: "The public relay runs on Deepnote, so you don't need your own server: first create a token on the token-creation site, then paste the relay address and that token below and save.",
+    presetCloudflareGuide: "The public relay runs on Cloudflare Workers and is always on: first create a token on the token-creation site, then paste the relay address and that token below and save.",
     relayUrl: "Relay address",
     relayToken: "Relay token",
     relayTokenPlaceholder: "Token (may be left empty)",
@@ -1638,11 +1643,13 @@ function renderProjects(projects) {
 
 /* ---------- relay & settings ---------- */
 function relayPreset() {
-  return $("relayPresetSelect").value === "deepnote" ? "deepnote" : "custom";
+  const v = $("relayPresetSelect").value;
+  return (v === "deepnote" || v === "cloudflare") ? v : "custom";
 }
 function renderRelayGuide() {
-  $("relayGuide").textContent = relayPreset() === "deepnote"
-    ? t("presetDeepnoteGuide")
+  const p = relayPreset();
+  $("relayGuide").textContent = p === "deepnote" ? t("presetDeepnoteGuide")
+    : p === "cloudflare" ? t("presetCloudflareGuide")
     : t("presetCustomGuide");
 }
 $("relayPresetSelect").addEventListener("change", function () {
@@ -1680,7 +1687,7 @@ function renderRelay(relay, settings) {
   }
   const preset = relay.preset || settings.relay_preset || settings.relayPreset;
   const sel = $("relayPresetSelect");
-  if ((preset === "custom" || preset === "deepnote")
+  if ((preset === "custom" || preset === "deepnote" || preset === "cloudflare")
       && document.activeElement !== sel && sel.value !== preset) {
     sel.value = preset;
     renderRelayGuide();

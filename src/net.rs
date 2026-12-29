@@ -520,16 +520,94 @@ fn set_relay_status(shared: &Arc<Shared>, connected: bool, error: &str) {
     st.relay_last_error = error.to_string();
 }
 
-fn relay_post(shared: &Arc<Shared>, mailbox: &str, envelope: &Value) -> Result<(), String> {
+/// Relay failure. `transient` = gateway/network hiccup (502/503/504,
+/// connection errors): retry with backoff and don't flap the panel's
+/// connected state or show raw gateway HTML.
+#[derive(Debug)]
+struct RelayError {
+    message: String,
+    transient: bool,
+}
+impl RelayError {
+    fn hard(message: String) -> Self { Self { message, transient: false } }
+    fn transient(message: String) -> Self { Self { message, transient: true } }
+}
+impl std::fmt::Display for RelayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+fn is_transient_status(status: u16) -> bool {
+    matches!(status, 502 | 503 | 504)
+}
+
+/// Short panel-friendly error; never leaks raw HTML bodies.
+fn relay_http_error(shared: &Arc<Shared>, method: &str, status: u16, body: &str) -> RelayError {
+    if is_transient_status(status) {
+        let lang = shared.inner.lock().unwrap().language.clone();
+        let msg = if lang == "en" {
+            format!("Relay temporarily unavailable (HTTP {}); retrying automatically.", status)
+        } else {
+            format!("ریلی موقتاً در دسترس نیست (خطای {})؛ خودکار دوباره تلاش می‌شود.", status)
+        };
+        return RelayError::transient(msg);
+    }
+    let trimmed = body.trim_start();
+    if trimmed.starts_with('<') || trimmed.is_empty() {
+        RelayError::hard(format!("relay {} {}", method, status))
+    } else {
+        RelayError::hard(format!(
+            "relay {} {}: {}",
+            method,
+            status,
+            body.chars().take(200).collect::<String>()
+        ))
+    }
+}
+
+fn relay_is_deepnote(shared: &Arc<Shared>) -> bool {
+    let st = shared.inner.lock().unwrap();
+    st.relay_preset == "deepnote" || st.relay_url.contains("deepnoteproject.com")
+}
+
+/// Deepnote's gateway 504s on long polls; cap its wait at 5s.
+fn poll_wait_s(has_session: bool, deepnote: bool) -> u64 {
+    if has_session { 2 } else if deepnote { 5 } else { 20 }
+}
+
+/// Backoff for consecutive transient failures: 2,4,8,16,30,30...
+fn transient_backoff_s(consecutive: u32) -> u64 {
+    (2u64 << consecutive.min(4)).min(30)
+}
+
+/// Record a relay error without flapping connected state on transient
+/// failures. Returns sleep seconds before retrying.
+fn note_relay_error(shared: &Arc<Shared>, e: &RelayError, consecutive: &mut u32) -> u64 {
+    if e.transient {
+        let wait = transient_backoff_s(*consecutive);
+        *consecutive = consecutive.saturating_add(1);
+        let mut st = shared.inner.lock().unwrap();
+        st.relay_last_error = e.message.clone();
+        wait
+    } else {
+        *consecutive = 0;
+        set_relay_status(shared, false, &e.message);
+        3
+    }
+}
+
+fn relay_post(shared: &Arc<Shared>, mailbox: &str, envelope: &Value) -> Result<(), RelayError> {
     let (base, token) = relay_config(shared);
     if base.is_empty() {
-        return Err("آدرس relay تنظیم نشده است".into());
+        return Err(RelayError::hard("آدرس relay تنظیم نشده است".into()));
     }
-    relay_url_allowed(&base)?;
+    relay_url_allowed(&base).map_err(RelayError::hard)?;
     let url = format!("{}/v1/mailbox/{}/messages", base, mailbox);
-    let (status, body) = http_request("POST", &url, Some(&token), Some(&envelope.to_string()), 20)?;
+    let (status, body) = http_request("POST", &url, Some(&token), Some(&envelope.to_string()), 20)
+        .map_err(RelayError::transient)?;
     if status >= 300 {
-        return Err(format!("relay POST {}: {}", status, body.chars().take(200).collect::<String>()));
+        return Err(relay_http_error(shared, "POST", status, &body));
     }
     Ok(())
 }
@@ -539,21 +617,23 @@ fn relay_poll(
     mailbox: &str,
     after: u64,
     wait_s: u64,
-) -> Result<Vec<(u64, Value)>, String> {
+) -> Result<Vec<(u64, Value)>, RelayError> {
     let (base, token) = relay_config(shared);
     if base.is_empty() {
-        return Err("آدرس relay تنظیم نشده است".into());
+        return Err(RelayError::hard("آدرس relay تنظیم نشده است".into()));
     }
-    relay_url_allowed(&base)?;
+    relay_url_allowed(&base).map_err(RelayError::hard)?;
     let url = format!(
         "{}/v1/mailbox/{}/messages?wait={}&after={}",
         base, mailbox, wait_s, after
     );
-    let (status, body) = http_request("GET", &url, Some(&token), None, wait_s + 15)?;
+    let (status, body) = http_request("GET", &url, Some(&token), None, wait_s + 15)
+        .map_err(RelayError::transient)?;
     if status >= 300 {
-        return Err(format!("relay GET {}: {}", status, body.chars().take(200).collect::<String>()));
+        return Err(relay_http_error(shared, "GET", status, &body));
     }
-    let parsed = json::parse(&body).map_err(|e| format!("پاسخ relay نامعتبر: {}", e))?;
+    let parsed = json::parse(&body)
+        .map_err(|e| RelayError::transient(format!("پاسخ relay نامعتبر: {}", e)))?;
     let mut out = Vec::new();
     if let Some(messages) = parsed.get("messages").and_then(|v| v.as_arr()) {
         for m in messages {
@@ -765,7 +845,12 @@ pub fn start_pairing_loop(shared: Arc<Shared>) {
                     }
                 }
                 Err(e) => {
-                    set_relay_status(&shared, false, &e);
+                    if e.transient {
+                        let mut st = shared.inner.lock().unwrap();
+                        st.relay_last_error = e.message.clone();
+                    } else {
+                        set_relay_status(&shared, false, &e.message);
+                    }
                     std::thread::sleep(Duration::from_secs(2));
                 }
             }
@@ -950,7 +1035,7 @@ fn handle_pair_hello(
     let ct = aead_encrypt(pair_key, &nonce, labels.aad, reply.to_string().as_bytes());
     let env = envelope_v("agent", 0, &nonce, &ct, labels.version);
     if let Err(e) = relay_post(shared, mailbox, &env) {
-        set_relay_status(shared, false, &e);
+        set_relay_status(shared, false, &e.message);
     }
 }
 
@@ -1006,6 +1091,7 @@ fn expire_session_if_stale(shared: &Arc<Shared>, fingerprint: &str) {
 }
 
 fn client_loop(shared: Arc<Shared>, fingerprint: String) {
+    let mut transient_failures: u32 = 0;
     loop {
         let Some(client) = get_client(&shared, &fingerprint) else {
             // revoked
@@ -1026,9 +1112,10 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
         let has_session = client.session.is_some();
         // With a live v2 session we alternate short polls on the v1 and
         // v2 mailboxes; without one, long-poll the v1 mailbox only.
-        let wait_s = if has_session { 2 } else { 20 };
+        let wait_s = poll_wait_s(has_session, relay_is_deepnote(&shared));
         match relay_poll(&shared, &client.mb_agent, client.cursor, wait_s) {
             Ok(messages) => {
+                transient_failures = 0;
                 set_relay_status(&shared, true, "");
                 for (cursor, env) in messages {
                     {
@@ -1066,8 +1153,8 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
                 shared.save();
             }
             Err(e) => {
-                set_relay_status(&shared, false, &e);
-                std::thread::sleep(Duration::from_secs(3));
+                let wait = note_relay_error(&shared, &e, &mut transient_failures);
+                std::thread::sleep(Duration::from_secs(wait));
                 continue;
             }
         }
@@ -1080,6 +1167,7 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
         };
         match relay_poll(&shared, &session.mb_agent, session.cursor, 2) {
             Ok(messages) => {
+                transient_failures = 0;
                 set_relay_status(&shared, true, "");
                 for (cursor, env) in messages {
                     {
@@ -1121,8 +1209,8 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
                 shared.save();
             }
             Err(e) => {
-                set_relay_status(&shared, false, &e);
-                std::thread::sleep(Duration::from_secs(3));
+                let wait = note_relay_error(&shared, &e, &mut transient_failures);
+                std::thread::sleep(Duration::from_secs(wait));
             }
         }
     }
@@ -1178,11 +1266,23 @@ fn process_message(
 /// Afterwards commands use the session mailboxes/keys (see
 /// state::derive_session_v2 for the exact derivation).
 fn handle_hello(shared: &Arc<Shared>, fingerprint: &str, hello: &Value, transport: Transport) {
+    // Correlation echo: after an outage, acks for hellos queued in the
+    // relay sit ahead of the current hello's ack in the client mailbox.
+    // The client matches hello_seq + client_nonce to skip stale acks
+    // instead of deriving a session from the wrong ephemeral keys.
+    let hello_seq = hello.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+    let client_nonce_b64 = hello
+        .get("nonce")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let reject = |shared: &Arc<Shared>, reason: &str| {
         shared.audit("session", "hello-rejected", reason);
         let reply = Value::obj(vec![
             ("type", Value::from("hello_reject")),
             ("reason", Value::from(reason)),
+            ("hello_seq", Value::from(hello_seq)),
+            ("client_nonce", Value::from(client_nonce_b64.clone())),
         ]);
         send_payload(shared, fingerprint, transport, reply);
     };
@@ -1219,7 +1319,12 @@ fn handle_hello(shared: &Arc<Shared>, fingerprint: &str, hello: &Value, transpor
     }
     let ts = hello.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
     let ts_ms = if ts > 1_000_000_000_000 { ts } else { ts * 1000 };
-    if ts_ms == 0 || now_ms().abs_diff(ts_ms) > 5 * 60 * 1000 {
+    // A hello queued in the relay during an outage is useless once the
+    // client's hello wait (<=15s) has passed: establishing that session
+    // only replaces the live one and leaves a stale ack in the client
+    // mailbox. Reject hellos older than 60s; tolerate future clock skew.
+    let now = now_ms();
+    if ts_ms == 0 || now.saturating_sub(ts_ms) > 60 * 1000 || ts_ms.saturating_sub(now) > 5 * 60 * 1000 {
         reject(shared, "stale hello");
         return;
     }
@@ -1266,6 +1371,8 @@ fn handle_hello(shared: &Arc<Shared>, fingerprint: &str, hello: &Value, transpor
             "session_max_age_s",
             Value::from(crate::state::SESSION_MAX_AGE_MS / 1000),
         ),
+        ("hello_seq", Value::from(hello_seq)),
+        ("client_nonce", Value::from(client_nonce_b64)),
     ]);
     send_payload(shared, fingerprint, transport, reply);
 }
@@ -1376,7 +1483,7 @@ fn send_payload(shared: &Arc<Shared>, fingerprint: &str, transport: Transport, p
         match relay_post(shared, &mailbox, &env) {
             Ok(()) => return,
             Err(e) => {
-                set_relay_status(shared, false, &e);
+                set_relay_status(shared, false, &e.message);
                 if attempt < 2 {
                     std::thread::sleep(Duration::from_secs(2));
                 }
@@ -1397,6 +1504,18 @@ mod tests {
         assert!(relay_url_allowed("http://relay.example.com").is_err());
         assert!(relay_url_allowed("https://user:pass@relay.example.com").is_err());
         assert!(relay_url_allowed("https://relay.example.com/#frag").is_err());
+    }
+
+    #[test]
+    fn deepnote_poll_wait_and_transient_classification() {
+        assert_eq!(poll_wait_s(false, true), 5);
+        assert_eq!(poll_wait_s(false, false), 20);
+        assert_eq!(poll_wait_s(true, true), 2);
+        assert!(is_transient_status(502) && is_transient_status(503) && is_transient_status(504));
+        assert!(!is_transient_status(401) && !is_transient_status(404));
+        assert_eq!(transient_backoff_s(0), 2);
+        assert_eq!(transient_backoff_s(3), 16);
+        assert_eq!(transient_backoff_s(99), 30);
     }
 
     #[test]

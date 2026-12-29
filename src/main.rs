@@ -96,6 +96,7 @@ fn main() {
         let shared_open = shared.clone();
         let shared_pause = shared.clone();
         let shared_paused = shared.clone();
+        let shared_lang = shared.clone();
         let tray_ok = platform::win::run_tray(platform::win::TrayCallbacks {
             on_open_ui: Box::new(move || {
                 let _ = platform::open_panel(&ui::ui_url(&shared_open));
@@ -113,12 +114,18 @@ fn main() {
                     // approvals and kill agent terminals, not just a flag.
                     shared_pause.emergency_pause();
                 }
+                let language = shared_pause
+                    .inner
+                    .lock()
+                    .map(|st| st.language.clone())
+                    .unwrap_or_else(|_| "fa".to_string());
+                let texts = platform::tray_texts(&language);
                 platform::notify(
                     "Muse Desk",
                     if was_paused {
-                        "دسترسی Muse فعال شد"
+                        texts.resumed_balloon
                     } else {
-                        "دسترسی Muse متوقف شد"
+                        texts.stopped_balloon
                     },
                 );
             }),
@@ -134,6 +141,13 @@ fn main() {
                     .lock()
                     .map(|st| st.paused)
                     .unwrap_or(false)
+            }),
+            language: Box::new(move || {
+                shared_lang
+                    .inner
+                    .lock()
+                    .map(|st| st.language.clone())
+                    .unwrap_or_else(|_| "fa".to_string())
             }),
         });
         if !tray_ok {

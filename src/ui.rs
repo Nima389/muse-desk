@@ -494,7 +494,7 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, 
         }
         "/api/settings" => {
             // {trust_fallback?: "observe"|"act", language?: "fa"|"en",
-            //  relay_preset?: "custom"|"deepnote"}
+            //  relay_preset?: "custom"|"deepnote"|"cloudflare"}
             {
                 let mut st = shared.inner.lock().unwrap();
                 if let Some(v) = body.get("trust_fallback") {
@@ -515,7 +515,8 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, 
                     match v.as_str() {
                         Some("custom") => st.relay_preset = "custom".to_string(),
                         Some("deepnote") => st.relay_preset = "deepnote".to_string(),
-                        _ => return Err("relay_preset باید custom یا deepnote باشد".into()),
+                        Some("cloudflare") => st.relay_preset = "cloudflare".to_string(),
+                        _ => return Err("relay_preset باید custom یا deepnote یا cloudflare باشد".into()),
                     }
                 }
             }
@@ -604,8 +605,8 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, 
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             if let Some(preset) = &preset {
-                if preset != "custom" && preset != "deepnote" {
-                    return Err("relay_preset باید custom یا deepnote باشد".into());
+                if preset != "custom" && preset != "deepnote" && preset != "cloudflare" {
+                    return Err("relay_preset باید custom یا deepnote یا cloudflare باشد".into());
                 }
             }
             {

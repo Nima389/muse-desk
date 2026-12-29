@@ -253,7 +253,7 @@ pub struct State {
     pub trust_fallback: Tier,
     /// Panel language: "fa" (default) or "en" (persisted).
     pub language: String,
-    /// Relay preset chosen in the panel: "custom" or "deepnote"
+    /// Relay preset chosen in the panel: "custom", "deepnote" or "cloudflare"
     /// (persisted; the preset only guides panel URL/token entry, the
     /// agent stores no preset token).
     pub relay_preset: String,
@@ -724,6 +724,7 @@ impl Shared {
             };
             state.relay_preset = match cfg.get("relay_preset").and_then(|v| v.as_str()) {
                 Some("deepnote") => "deepnote".to_string(),
+                Some("cloudflare") => "cloudflare".to_string(),
                 _ => "custom".to_string(),
             };
             if let Some(roots) = cfg.get("roots").and_then(|v| v.as_arr()) {

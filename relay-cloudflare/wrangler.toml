@@ -1,0 +1,19 @@
+name = "muse-desk-relay"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# Custom domain (optional, after adding the zone to Cloudflare):
+# routes = [{ pattern = "relay.grivlet.ir", custom_domain = true }]
+
+[[durable_objects.bindings]]
+name = "MAILBOX"
+class_name = "Mailbox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Mailbox"]
+
+# Secrets — set with `wrangler secret put`, never commit values:
+#   RELAY_SECRET   (required) token signing secret
+#   MASTER_TOKEN   (optional) extra bearer token
