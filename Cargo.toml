@@ -1,12 +1,17 @@
 [package]
-name = "twobdesk"
-version = "0.1.0"
+name = "musedesk"
+version = "0.2.0"
 edition = "2021"
 description = "Muse Desk - secure desktop companion agent for Muse (Windows)"
 license = "MIT"
+authors = ["Nima389"]
+repository = "https://github.com/Nima389/muse-desk"
+homepage = "https://github.com/Nima389/muse-desk"
+keywords = ["desktop-agent", "remote", "windows", "tray"]
+categories = ["command-line-utilities"]
 
 [[bin]]
-name = "2BDesk"
+name = "MuseDesk"
 path = "src/main.rs"
 
 [profile.release]

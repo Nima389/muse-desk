@@ -8,7 +8,10 @@ mod crypto;
 mod json;
 mod net;
 mod platform;
+mod popup;
+mod risk;
 mod state;
+mod update;
 mod ui;
 
 use std::io::Write;
@@ -60,7 +63,7 @@ fn main() {
     let shared = state::Shared::load_with_save(!already_running);
     early_log("state loaded");
     if already_running {
-        let _ = platform::open_target(&ui::ui_url(&shared));
+        let _ = platform::open_panel(&ui::ui_url(&shared));
         early_log("second launch: panel opened; exiting");
         return;
     }
@@ -79,17 +82,23 @@ fn main() {
         // Open the panel on every manual launch so starting the app is
         // never invisible: it has no main window, only a tray icon that
         // Windows may hide in the overflow area.
-        match platform::open_target(&ui::ui_url(&shared)) {
-            Ok(()) => log_line(&shared, "panel opened in browser"),
-            Err(e) => log_line(&shared, &format!("opening panel in browser failed: {}", e)),
+        match platform::open_panel(&ui::ui_url(&shared)) {
+            Ok(platform::PanelOpen::TauriApp) => {
+                log_line(&shared, "panel opened in Muse Desk app")
+            }
+            Ok(platform::PanelOpen::Browser) => {
+                log_line(&shared, "panel opened in browser (MuseDeskPanel.exe not found)")
+            }
+            Err(e) => log_line(&shared, &format!("opening panel failed: {}", e)),
         }
-        log_line(&shared, "entering tray message loop");
+        popup::start(shared.clone());
+        log_line(&shared, "popup companion started; entering tray message loop");
         let shared_open = shared.clone();
         let shared_pause = shared.clone();
         let shared_paused = shared.clone();
         let tray_ok = platform::win::run_tray(platform::win::TrayCallbacks {
             on_open_ui: Box::new(move || {
-                let _ = platform::open_target(&ui::ui_url(&shared_open));
+                let _ = platform::open_panel(&ui::ui_url(&shared_open));
             }),
             on_toggle_pause: Box::new(move || {
                 let was_paused = shared_pause
@@ -113,6 +122,9 @@ fn main() {
                     },
                 );
             }),
+            on_toggle_popup: Box::new(|| {
+                popup::toggle();
+            }),
             on_quit: Box::new(|| {
                 std::process::exit(0);
             }),
@@ -128,7 +140,7 @@ fn main() {
             log_line(&shared, "tray icon could not be created; agent keeps running without it");
             platform::win::message_box(
                 "Muse Desk",
-                "Muse Desk is running and its panel was opened in your browser, \
+                "Muse Desk is running and its panel was opened, \
                  but the system-tray icon could not be created. \
                  The agent stays active; close it from Task Manager if needed.",
             );

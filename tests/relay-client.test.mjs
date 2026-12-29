@@ -20,6 +20,7 @@ import {
   base32Decode,
   derivePairing,
   deriveSession,
+  deriveSessionV2,
   deriveSharedSecret,
   encryptEnvelope,
   decryptEnvelope,
@@ -28,9 +29,21 @@ import {
   postEnvelope,
   pollOnce,
   pair,
-} from '../client/2bdesk-client.mjs';
+  uploadFile,
+  downloadFile,
+  migrateLegacyState,
+  defaultStatePath,
+  epochKey,
+  v2EpochForSeq,
+  exitCodeForError,
+  formatErrorJson,
+  RpcError,
+  V2_C2A_AAD,
+  V2_A2C_AAD,
+  CHUNK_SIZE,
+} from '../client/musedesk-client.mjs';
 
-const CLIENT_PATH = fileURLToPath(new URL('../client/2bdesk-client.mjs', import.meta.url));
+const CLIENT_PATH = fileURLToPath(new URL('../client/musedesk-client.mjs', import.meta.url));
 const PAIR_AAD = '2bdesk-pair-v1';
 const C2A_AAD = '2bdesk/v1/c2a';
 const A2C_AAD = '2bdesk/v1/a2c';
@@ -49,12 +62,14 @@ async function startRelay(options = {}) {
   };
 }
 
-function runCli(args, statePath) {
+function runCli(args, statePath, extraEnv = {}) {
   return new Promise((resolve) => {
+    const env = { ...process.env, MUSEDESK_CLIENT_STATE: statePath, ...extraEnv };
+    if (!('2BDESK_CLIENT_STATE' in extraEnv)) delete env['2BDESK_CLIENT_STATE'];
     execFile(
       process.execPath,
       [CLIENT_PATH, ...args],
-      { env: { ...process.env, '2BDESK_CLIENT_STATE': statePath } },
+      { env },
       (error, stdout, stderr) => {
         resolve({ code: error ? error.code : 0, stdout, stderr });
       },
@@ -208,7 +223,11 @@ test('relay: healthz, token auth, size cap, mailbox roundtrip, long-poll', async
   // healthz needs no token.
   let res = await fetch(`${relay.url}/healthz`);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { ok: true });
+  assert.deepEqual(await res.json(), {
+    ok: true,
+    service: 'musedesk-relay',
+    version: '0.2.0',
+  });
 
   // Mailbox routes require the token.
   res = await fetch(`${relay.url}/v1/mailbox/${mailbox}/messages`);
@@ -271,15 +290,25 @@ test('relay: healthz, token auth, size cap, mailbox roundtrip, long-poll', async
 // ------------------------------------------------------- simulated agent
 
 class FakeAgent {
-  constructor(relayUrl, token, secret, { reject = false } = {}) {
+  constructor(relayUrl, token, secret, { reject = false, v2 = false } = {}) {
     this.relay = relayUrl;
     this.token = token;
     this.secret = secret;
     this.reject = reject;
+    this.v2Enabled = v2;
+    this.v2 = null;
+    this.v2EpochCache = { c2a: { epoch: 0, key: null }, a2c: { epoch: 0, key: null } };
+    this.files = new Map(); // remote path -> Buffer
+    this.envelopeVersions = [];
+    this.methods = [];
     this.stopped = false;
     this.error = null;
     this.seqOut = 0; // last response seq used
     this.seqIn = 0; // last command seq seen
+  }
+
+  keyForV2(direction, seq) {
+    return epochKey(this.v2.root, this.v2.transcript, direction, v2EpochForSeq(seq));
   }
 
   start() {
@@ -332,6 +361,11 @@ class FakeAgent {
     const clientPubRaw = Buffer.from(hello.client_pub, 'base64');
     const clientNonce = Buffer.from(hello.nonce, 'base64');
     const shared = deriveSharedSecret(keyPair.privateKey, clientPubRaw);
+    this.shared = shared;
+    this.clientPubRaw = clientPubRaw;
+    this.devicePubRaw = keyPair.publicRaw;
+    this.clientNonce = clientNonce;
+    this.deviceNonce = deviceNonce;
     this.session = deriveSession(
       shared,
       clientPubRaw,
@@ -356,31 +390,83 @@ class FakeAgent {
       this.token,
     );
 
-    // --- command phase
-    cursor = 0;
+    // --- command phase: poll v1 mailbox and (once established) the
+    // v2 session mailbox, mirroring the real agent.
+    let cursorV1 = 0;
+    let cursorV2 = 0;
     while (!this.stopped) {
-      const page = await pollOnce(this.relay, this.session.mailboxAgent, cursor, 2, this.token);
-      for (const message of page.messages) {
-        cursor = message.cursor;
-        if (message.envelope.from !== 'client') continue;
-        let command;
-        try {
-          command = decryptEnvelope(this.session.kC2A, C2A_AAD, message.envelope);
-        } catch {
-          continue;
+      const boxes = [{ mailbox: this.session.mailboxAgent, cursor: cursorV1, v2: false }];
+      if (this.v2) boxes.push({ mailbox: this.v2.mailboxAgent, cursor: cursorV2, v2: true });
+      for (const box of boxes) {
+        const page = await pollOnce(this.relay, box.mailbox, box.cursor, this.v2 ? 1 : 2, this.token);
+        for (const message of page.messages) {
+          if (box.v2) cursorV2 = message.cursor;
+          else cursorV1 = message.cursor;
+          if (message.envelope.from !== 'client') continue;
+          this.envelopeVersions.push(message.envelope.v);
+          let command;
+          try {
+            if (message.envelope.v === 2) {
+              if (!this.v2) continue;
+              command = decryptEnvelope(
+                this.keyForV2('c2a', message.envelope.seq),
+                V2_C2A_AAD,
+                message.envelope,
+                { sessionSeqNonce: true },
+              );
+            } else {
+              command = decryptEnvelope(this.session.kC2A, C2A_AAD, message.envelope, {
+                sessionSeqNonce: true,
+              });
+            }
+          } catch {
+            continue;
+          }
+          if (command.seq <= this.seqIn) continue;
+          this.seqIn = command.seq;
+          if (command.type === 'hello') {
+            await this.handleHello(command);
+            continue;
+          }
+          this.methods.push(command.method);
+          if (command.type !== 'command') continue;
+          await this.handle(command, message.envelope.v === 2);
         }
-        if (command.type !== 'command' || command.seq <= this.seqIn) continue;
-        this.seqIn = command.seq;
-        await this.handle(command);
       }
     }
   }
 
-  async sendResponse(command, ok, payload, seqOverride) {
-    const seq = seqOverride ?? ++this.seqOut;
-    const msg = ok
-      ? { type: 'response', id: command.id, seq, ok: true, result: payload }
-      : { type: 'response', id: command.id, seq, ok: false, error: payload };
+  async handleHello(hello) {
+    const seq = ++this.seqOut;
+    let msg;
+    if (!this.v2Enabled || hello.proto !== 2) {
+      msg = { type: 'hello_reject', reason: 'unsupported proto', seq };
+    } else {
+      const ephemeral = generateX25519KeyPair();
+      const agentNonce = crypto.randomBytes(16);
+      const clientEphemeralPubRaw = Buffer.from(hello.eph_pub, 'base64');
+      const ephemeralShared = deriveSharedSecret(ephemeral.privateKey, clientEphemeralPubRaw);
+      this.v2 = deriveSessionV2({
+        staticShared: this.shared,
+        ephemeralShared,
+        clientPubRaw: this.clientPubRaw,
+        devicePubRaw: this.devicePubRaw,
+        clientEphemeralPubRaw,
+        agentEphemeralPubRaw: ephemeral.publicRaw,
+        clientNonce: Buffer.from(hello.nonce, 'base64'),
+        agentNonce,
+      });
+      msg = {
+        type: 'hello_ack',
+        proto: 2,
+        eph_pub: ephemeral.publicRaw.toString('base64'),
+        nonce: agentNonce.toString('base64'),
+        version: '0.2.0',
+        epoch_messages: 100,
+        session_max_age_s: 3600,
+        seq,
+      };
+    }
     await postEnvelope(
       this.relay,
       this.session.mailboxClient,
@@ -393,34 +479,136 @@ class FakeAgent {
     );
   }
 
-  async handle(command) {
+  async sendResponse(command, ok, payload, seqOverride, viaV2 = false) {
+    const seq = seqOverride ?? ++this.seqOut;
+    const msg = ok
+      ? { type: 'response', id: command.id, seq, ok: true, result: payload }
+      : { type: 'response', id: command.id, seq, ok: false, error: payload };
+    const envelope =
+      this.v2 && viaV2
+        ? encryptEnvelope(this.keyForV2('a2c', seq), V2_A2C_AAD, msg, {
+            seq,
+            from: 'agent',
+            nonce: seqNonce(seq),
+            version: 2,
+          })
+        : encryptEnvelope(this.session.kA2C, A2C_AAD, msg, {
+            seq,
+            from: 'agent',
+            nonce: seqNonce(seq),
+          });
+    await postEnvelope(
+      this.relay,
+      this.v2 && viaV2 ? this.v2.mailboxClient : this.session.mailboxClient,
+      envelope,
+      this.token,
+    );
+  }
+
+  async handle(command, viaV2 = false) {
+    const respond = (ok, payload, seqOverride) =>
+      this.sendResponse(command, ok, payload, seqOverride, viaV2);
     switch (command.method) {
       case 'echo':
-        return this.sendResponse(command, true, {
+        return respond(true, {
           method: command.method,
           params: command.params,
         });
       case 'shell.exec':
-        return this.sendResponse(command, true, {
+        return respond(true, {
           stdout: `ran: ${command.params.command}\n`,
           stderr: '',
           exit_code: 0,
         });
       case 'system.info':
-        return this.sendResponse(command, true, {
+        return respond(true, {
           device_name: 'Fake Windows PC',
           os: 'fake-windows',
         });
       case 'dup.test': {
         // Replay/stale response first: correct id, but seq already seen by
         // the client. The client must skip it and wait for the real one.
-        await this.sendResponse(command, true, { stale: true }, this.seqOut);
-        return this.sendResponse(command, true, { stale: false });
+        await respond(true, { stale: true }, this.seqOut);
+        return respond(true, { stale: false });
       }
       case 'fail.test':
-        return this.sendResponse(command, false, { code: 'boom', message: 'it broke' });
+        return respond(false, { code: 'boom', message: 'it broke' });
+      case 'correction.test':
+        return respond(false, {
+          code: 'correction_requested',
+          message: 'correction requested',
+          feedback: 'Use the Documents folder, not Desktop.',
+        });
+      case 'denied.test':
+        return respond(false, {
+          code: 'denied_by_user',
+          message: 'the user denied this request',
+        });
+      case 'file.write_chunk': {
+        const { path: remotePath, offset, data_b64: dataB64, truncate } = command.params;
+        const data = Buffer.from(dataB64, 'base64');
+        let buf = truncate ? Buffer.alloc(0) : (this.files.get(remotePath) ?? Buffer.alloc(0));
+        if (buf.length < offset + data.length) {
+          const grown = Buffer.alloc(offset + data.length);
+          buf.copy(grown);
+          buf = grown;
+        }
+        data.copy(buf, offset);
+        this.files.set(remotePath, buf);
+        return respond(true, { written: data.length, size: buf.length });
+      }
+      case 'file.read_chunk': {
+        const { path: remotePath, offset, length } = command.params;
+        const buf = this.files.get(remotePath);
+        if (!buf) {
+          return respond(false, { code: 'not_found', message: remotePath });
+        }
+        const slice = buf.subarray(offset, offset + length);
+        return respond(true, {
+          data_b64: slice.toString('base64'),
+          next_offset: offset + slice.length,
+          eof: offset + slice.length >= buf.length,
+          size: buf.length,
+        });
+      }
+      case 'file.hash': {
+        const buf = this.files.get(command.params.path);
+        if (!buf) {
+          return respond(false, {
+            code: 'not_found',
+            message: command.params.path,
+          });
+        }
+        return respond(true, {
+          sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+          size: buf.length,
+        });
+      }
+      case 'screen.monitors':
+        return respond(true, {
+          monitors: [
+            { index: 0, name: 'Primary', width: 1920, height: 1080, primary: true },
+            { index: 1, name: 'Second', width: 1280, height: 720, primary: false },
+          ],
+        });
+      case 'screen.capture':
+        return respond(true, {
+          format: 'bmp',
+          width: 4,
+          height: 2,
+          monitor: command.params.monitor ?? 0,
+          data_b64: Buffer.from('fake-bmp-bytes').toString('base64'),
+        });
+      case 'update.check':
+        return respond(true, {
+          current_version: '0.2.0',
+          latest_version: '0.2.0',
+          update_available: false,
+        });
+      case 'update.apply':
+        return respond(true, { applied: false, reason: 'already current' });
       default:
-        return this.sendResponse(command, false, {
+        return respond(false, {
           code: 'unknown_method',
           message: `unknown method ${command.method}`,
         });
@@ -510,8 +698,10 @@ test('end to end: CLI pair, call, shell, status, stale-seq rejection, whoami', a
   assert.ok(!run.stdout.includes(token));
   const whoami = JSON.parse(run.stdout);
   assert.equal(whoami.device_name, 'Fake Windows PC');
-  assert.equal(whoami.seq_out, 5);
-  assert.equal(whoami.seq_in, 5);
+  assert.equal(whoami.seq_out, 10);
+  assert.equal(whoami.seq_in, 10);
+  assert.equal(whoami.last_protocol, 1); // v1 agent: hello fell back
+  assert.equal(whoami.client_version, '0.2.0');
 
   assert.equal(agent.error, null);
 });
@@ -586,4 +776,313 @@ test('client: plaintext relay on the internet and seq/nonce mismatch rejected', 
     () => decryptEnvelope(key, A2C_AAD, { ...envelope, seq: 999 }, { sessionSeqNonce: true }),
     /nonce does not match seq/,
   );
+});
+
+// ---------------------------------------------------------- v0.2.0 additions
+
+async function pairedSetup(t, { v2 = false } = {}) {
+  const token = 'setup-relay-token';
+  const relay = await startRelay({ token });
+  const secret = crypto.randomBytes(16);
+  const agent = new FakeAgent(relay.url, token, secret, { v2 });
+  agent.start();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'musedesk-test-'));
+  const statePath = path.join(tmpDir, 'client.json');
+  t.after(async () => {
+    agent.stop();
+    await relay.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  await pair({
+    relay: relay.url,
+    code: base32Encode(secret),
+    relayToken: token,
+    timeoutSec: 15,
+    statePath,
+  });
+  return { relay, agent, tmpDir, statePath, token };
+}
+
+test('v2 derivation matches independent HKDF; ratchet epochs differ', () => {
+  const staticShared = crypto.randomBytes(32);
+  const ephemeralShared = crypto.randomBytes(32);
+  const parts = {
+    staticShared,
+    ephemeralShared,
+    clientPubRaw: crypto.randomBytes(32),
+    devicePubRaw: crypto.randomBytes(32),
+    clientEphemeralPubRaw: crypto.randomBytes(32),
+    agentEphemeralPubRaw: crypto.randomBytes(32),
+    clientNonce: crypto.randomBytes(16),
+    agentNonce: crypto.randomBytes(16),
+  };
+  const v2 = deriveSessionV2(parts);
+  const transcript = crypto
+    .createHash('sha256')
+    .update(
+      Buffer.concat([
+        Buffer.from('musedesk/transcript/v2', 'utf8'),
+        parts.clientPubRaw,
+        parts.devicePubRaw,
+        parts.clientEphemeralPubRaw,
+        parts.agentEphemeralPubRaw,
+        parts.clientNonce,
+        parts.agentNonce,
+      ]),
+    )
+    .digest();
+  assert.deepEqual(v2.transcript, transcript);
+  const ikm = Buffer.concat([staticShared, ephemeralShared]);
+  const root = hkdfManual(ikm, transcript, 'musedesk/session-root/v2', 32);
+  assert.deepEqual(v2.root, root);
+  assert.equal(
+    v2.mailboxAgent,
+    hkdfManual(root, transcript, 'musedesk/mailbox/agent/v2', 32).toString('hex'),
+  );
+  assert.equal(
+    v2.mailboxClient,
+    hkdfManual(root, transcript, 'musedesk/mailbox/client/v2', 32).toString('hex'),
+  );
+  const c2a0 = epochKey(v2.root, transcript, 'c2a', 0);
+  assert.deepEqual(c2a0, hkdfManual(root, transcript, 'musedesk/c2a/v2/epoch/0', 32));
+  assert.notDeepEqual(c2a0, epochKey(v2.root, transcript, 'a2c', 0));
+  assert.notDeepEqual(c2a0, epochKey(v2.root, transcript, 'c2a', 1));
+  assert.equal(v2EpochForSeq(1), 0);
+  assert.equal(v2EpochForSeq(100), 0);
+  assert.equal(v2EpochForSeq(101), 1); // rekey every 100 messages
+});
+
+test('state migration copies legacy state, never deletes it; env precedence', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'musedesk-migrate-'));
+  try {
+    const oldPath = path.join(tmpDir, '2bdesk', 'client.json');
+    const newPath = path.join(tmpDir, 'musedesk', 'client.json');
+    fs.mkdirSync(path.dirname(oldPath), { recursive: true });
+    fs.writeFileSync(oldPath, '{"legacy":true}\n', { mode: 0o600 });
+
+    assert.equal(migrateLegacyState(newPath, oldPath), true);
+    assert.equal(fs.readFileSync(newPath, 'utf8'), '{"legacy":true}\n');
+    assert.equal(fs.readFileSync(oldPath, 'utf8'), '{"legacy":true}\n'); // untouched
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(newPath).mode & 0o777, 0o600);
+    }
+    // Second run must not overwrite the new state.
+    fs.writeFileSync(newPath, '{"new":true}\n');
+    assert.equal(migrateLegacyState(newPath, oldPath), false);
+    assert.equal(fs.readFileSync(newPath, 'utf8'), '{"new":true}\n');
+
+    // Env: MUSEDESK_* wins, legacy 2BDESK_* still honored.
+    const saved = { ...process.env };
+    try {
+      process.env.MUSEDESK_CLIENT_STATE = '/tmp/new-state.json';
+      process.env['2BDESK_CLIENT_STATE'] = '/tmp/old-state.json';
+      assert.equal(defaultStatePath(), '/tmp/new-state.json');
+      delete process.env.MUSEDESK_CLIENT_STATE;
+      assert.equal(defaultStatePath(), '/tmp/old-state.json');
+    } finally {
+      process.env = saved;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('correction/denied: exit codes, verbatim feedback, JSON preserved', async (t) => {
+  // Unit level.
+  const correction = new RpcError('correction_requested', 'correction requested', {
+    feedback: 'Use the Documents folder, not Desktop.',
+  });
+  assert.equal(exitCodeForError(correction), 3);
+  assert.equal(exitCodeForError(new RpcError('denied_by_user', 'no')), 4);
+  assert.equal(exitCodeForError(new RpcError('boom', 'x')), 1);
+  assert.equal(formatErrorJson(correction).error.feedback, correction.feedback);
+
+  const { statePath } = await pairedSetup(t, { v2: false });
+
+  let run = await runCli(['call', 'correction.test', '--timeout', '15'], statePath);
+  assert.equal(run.code, 3, run.stderr);
+  assert.match(run.stderr, /CORRECTION REQUESTED BY USER/);
+  assert.ok(run.stderr.includes('Use the Documents folder, not Desktop.'));
+  assert.match(run.stderr, /resend/);
+  const parsed = JSON.parse(run.stderr.slice(run.stderr.indexOf('{')));
+  assert.equal(parsed.error.code, 'correction_requested');
+  assert.equal(parsed.error.feedback, 'Use the Documents folder, not Desktop.');
+  assert.equal(parsed.error.correction_requested, true);
+
+  // --json: stderr is pure JSON, feedback still verbatim.
+  run = await runCli(['call', 'correction.test', '--timeout', '15', '--json'], statePath);
+  assert.equal(run.code, 3, run.stderr);
+  assert.equal(JSON.parse(run.stderr).error.feedback, 'Use the Documents folder, not Desktop.');
+
+  run = await runCli(['call', 'denied.test', '--timeout', '15'], statePath);
+  assert.equal(run.code, 4, run.stderr);
+  assert.match(run.stderr, /DENIED BY USER/);
+  assert.equal(
+    JSON.parse(run.stderr.slice(run.stderr.indexOf('{'))).error.code,
+    'denied_by_user',
+  );
+});
+
+test('v2 hello fallback: v1 agent still works, session stays v1', async (t) => {
+  const { agent, statePath } = await pairedSetup(t, { v2: false });
+  const run = await runCli(['call', 'echo', '{"x":2}', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { method: 'echo', params: { x: 2 } });
+  assert.deepEqual(agent.methods, ['echo']);
+  assert.ok(agent.envelopeVersions.every((v) => v === 1));
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).last_protocol, 1);
+});
+
+test('chunk upload/download roundtrip over v2, resume, truncate restart', async (t) => {
+  const { agent, tmpDir, statePath } = await pairedSetup(t, { v2: true });
+  assert.equal(CHUNK_SIZE, 512 * 1024);
+
+  // >2 chunks at the real 512KiB chunk size.
+  const payload = crypto.randomBytes(CHUNK_SIZE * 2 + 12345);
+  const localPath = path.join(tmpDir, 'payload.bin');
+  fs.writeFileSync(localPath, payload);
+  const payloadSha = crypto.createHash('sha256').update(payload).digest('hex');
+
+  let run = await runCli(['upload', localPath, 'remote/payload.bin', '--timeout', '30'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  const uploadOut = JSON.parse(run.stdout);
+  assert.equal(uploadOut.verified, true);
+  assert.equal(uploadOut.sha256, payloadSha);
+  assert.equal(uploadOut.chunks, 3);
+  assert.equal(uploadOut.protocol, 2);
+  assert.match(run.stderr, /upload: \d+\/\d+ bytes/);
+  assert.deepEqual(agent.files.get('remote/payload.bin'), payload);
+  assert.ok(agent.envelopeVersions.includes(2), 'commands after hello use v2 envelopes');
+  assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).last_protocol, 2);
+
+  // Download with resume from a partial local file.
+  const downloadPath = path.join(tmpDir, 'downloaded.bin');
+  fs.writeFileSync(downloadPath, payload.subarray(0, 100_000));
+  run = await runCli(
+    ['download', 'remote/payload.bin', downloadPath, '--resume', '--timeout', '30'],
+    statePath,
+  );
+  assert.equal(run.code, 0, run.stderr);
+  const downloadOut = JSON.parse(run.stdout);
+  assert.equal(downloadOut.verified, true);
+  assert.equal(downloadOut.resumed_from, 100_000);
+  assert.match(run.stderr, /download: \d+\/\d+ bytes/);
+  assert.deepEqual(fs.readFileSync(downloadPath), payload);
+
+  // Upload restarts cleanly: a longer stale remote is truncated, not appended.
+  const small = Buffer.from('small replacement\n');
+  const smallPath = path.join(tmpDir, 'small.txt');
+  fs.writeFileSync(smallPath, small);
+  run = await runCli(['upload', smallPath, 'remote/payload.bin', '--timeout', '30'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(agent.files.get('remote/payload.bin'), small);
+
+  // Empty file roundtrip.
+  const emptyPath = path.join(tmpDir, 'empty.bin');
+  fs.writeFileSync(emptyPath, Buffer.alloc(0));
+  run = await runCli(['upload', emptyPath, 'remote/empty.bin', '--timeout', '30'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(agent.files.get('remote/empty.bin').length, 0);
+  const emptyDownload = path.join(tmpDir, 'empty-downloaded.bin');
+  run = await runCli(['download', 'remote/empty.bin', emptyDownload, '--timeout', '30'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(fs.statSync(emptyDownload).size, 0);
+});
+
+test('ratchet: >100 messages in one session rekeys and still decrypts', async (t) => {
+  const { agent, tmpDir, statePath } = await pairedSetup(t, { v2: true });
+  const payload = crypto.randomBytes(110_000);
+  const localPath = path.join(tmpDir, 'many-chunks.bin');
+  fs.writeFileSync(localPath, payload);
+  // 1KiB chunks -> ~108 write_chunk calls in one session, crossing the
+  // 100-message ratchet boundary in both directions.
+  const result = await uploadFile({
+    statePath,
+    localPath,
+    remotePath: 'remote/many.bin',
+    timeoutSec: 30,
+    chunkSize: 1024,
+  });
+  assert.equal(result.verified, true);
+  assert.ok(result.chunks > 100);
+  assert.deepEqual(agent.files.get('remote/many.bin'), payload);
+
+  const downloadPath = path.join(tmpDir, 'many-downloaded.bin');
+  fs.writeFileSync(downloadPath, payload.subarray(0, 50_000));
+  const downloaded = await downloadFile({
+    statePath,
+    remotePath: 'remote/many.bin',
+    localPath: downloadPath,
+    resume: true,
+    timeoutSec: 30,
+    chunkSize: 8192,
+  });
+  assert.equal(downloaded.verified, true);
+  assert.deepEqual(fs.readFileSync(downloadPath), payload);
+});
+
+test('monitors, screenshot --monitor/--out, update check/apply', async (t) => {
+  const { tmpDir, statePath } = await pairedSetup(t, { v2: true });
+
+  let run = await runCli(['monitors', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).monitors.length, 2);
+
+  const shotPath = path.join(tmpDir, 'shot.bmp');
+  run = await runCli(
+    ['screenshot', '--monitor', 'all', '--out', shotPath, '--timeout', '15'],
+    statePath,
+  );
+  assert.equal(run.code, 0, run.stderr);
+  const shot = JSON.parse(run.stdout);
+  assert.equal(shot.monitor, 'all');
+  assert.equal(shot.data_b64, undefined);
+  assert.equal(fs.readFileSync(shotPath, 'utf8'), 'fake-bmp-bytes');
+
+  run = await runCli(['screenshot', '--monitor', '1', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).monitor, 1);
+
+  run = await runCli(['update', 'check', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).update_available, false);
+
+  run = await runCli(['update', 'apply', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).applied, false);
+});
+
+test('relay: per-mailbox rate limit', async (t) => {
+  const relay = await startRelay({ token: null, mailboxRateLimitPerMin: 3 });
+  t.after(() => relay.close());
+  const mailbox = 'd'.repeat(64);
+  const post = () =>
+    fetch(`${relay.url}/v1/mailbox/${mailbox}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ v: 2, seq: 1, from: 'client', nonce: 'AA==', ct: 'AA==' }),
+    });
+  assert.equal((await post()).status, 202);
+  assert.equal((await post()).status, 202);
+  assert.equal((await post()).status, 202);
+  const limited = await post();
+  assert.equal(limited.status, 429);
+  assert.equal((await limited.json()).error, 'mailbox_rate_limited');
+  // A different mailbox (either label derivation; both are 64 hex) is fine.
+  const other = await fetch(`${relay.url}/v1/mailbox/${'e'.repeat(64)}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ v: 1, seq: 1, from: 'client', nonce: 'AA==', ct: 'AA==' }),
+  });
+  assert.equal(other.status, 202);
+});
+
+test('panel i18n fa/en key parity', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../ui/index.html', import.meta.url), 'utf8');
+  const fa = html.slice(html.indexOf('  fa: {'), html.indexOf('  en: {'));
+  const enAll = html.slice(html.indexOf('  en: {'));
+  const en = enAll.slice(0, enAll.indexOf('\n};'));
+  const keys = (s) => new Set([...s.matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
+  assert.deepEqual([...keys(fa)].sort(), [...keys(en)].sort());
 });

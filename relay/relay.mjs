@@ -21,7 +21,16 @@
 // Env: PORT (8787), HOST (127.0.0.1), RELAY_TOKEN (optional bearer token
 // required on every route except /healthz), TLS_CERT + TLS_KEY (paths;
 // both set -> HTTPS, neither -> plain HTTP for use behind a reverse proxy),
-// RELAY_RATE_LIMIT_PER_MIN (per-IP request cap, default 600).
+// RELAY_RATE_LIMIT_PER_MIN (per-IP request cap, default 6000; behind a
+// reverse proxy all peers share one bucket, and chunked transfers use
+// ~4 requests per 512KiB chunk across both peers),
+// RELAY_MAILBOX_RATE_LIMIT_PER_MIN (per-mailbox request cap, default 1200).
+//
+// Version 0.2.0. Mailbox ids are opaque 64-hex strings: both the legacy
+// 2bdesk-labelled derivations and the musedesk-labelled v2 derivations
+// produce ids of exactly that shape, and both are accepted. Envelopes are
+// stored as opaque JSON regardless of their inner protocol version (v1 or
+// v2), so protocol upgrades need no relay change.
 //
 // Node >= 20, standard library only, no dependencies.
 
@@ -40,6 +49,8 @@ export const MAX_TOTAL_MESSAGES = 20000;
 export const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 export const MAX_MAILBOX_BYTES = 16 * 1024 * 1024;
 export const MAX_WAITERS_PER_MAILBOX = 20;
+export const RELAY_VERSION = '0.2.0';
+export const DEFAULT_MAILBOX_RATE_LIMIT_PER_MIN = 1200;
 
 const MAILBOX_ROUTE = /^\/v1\/mailbox\/([^/]+)\/messages$/;
 const MAILBOX_ID = /^[0-9a-fA-F]{64}$/;
@@ -68,7 +79,7 @@ function tokenMatches(header, token) {
 
 /**
  * Create (but do not listen on) a relay server.
- * options: { token, rateLimitPerMin, tls: {cert, key} }
+ * options: { token, rateLimitPerMin, mailboxRateLimitPerMin, tls: {cert, key} }
  * If `token` is undefined it falls back to env RELAY_TOKEN; pass null to
  * explicitly disable auth. Same for the rate limit env fallback.
  */
@@ -76,7 +87,11 @@ export function createRelayServer(options = {}) {
   const token = 'token' in options ? options.token : process.env.RELAY_TOKEN || null;
   const rateLimitPerMin =
     options.rateLimitPerMin ??
-    (Number.parseInt(process.env.RELAY_RATE_LIMIT_PER_MIN, 10) || 600);
+    (Number.parseInt(process.env.RELAY_RATE_LIMIT_PER_MIN, 10) || 6000);
+  const mailboxRateLimitPerMin =
+    options.mailboxRateLimitPerMin ??
+    (Number.parseInt(process.env.RELAY_MAILBOX_RATE_LIMIT_PER_MIN, 10) ||
+      DEFAULT_MAILBOX_RATE_LIMIT_PER_MIN);
 
   const maxMailboxes = options.maxMailboxes ?? MAX_MAILBOXES;
   const maxTotalMessages = options.maxTotalMessages ?? MAX_TOTAL_MESSAGES;
@@ -88,6 +103,9 @@ export function createRelayServer(options = {}) {
   let totalBytes = 0;
   // ip -> { count, resetAt }
   const rateBuckets = new Map();
+  // mailboxId -> { count, resetAt } (per-mailbox request cap, so one hot
+  // mailbox cannot monopolize the relay even from many IPs)
+  const mailboxRateBuckets = new Map();
 
   // Cursor: wall-clock based so cursors keep increasing across relay
   // restarts (clients persist their cursor; a restarted relay must not
@@ -136,6 +154,9 @@ export function createRelayServer(options = {}) {
     for (const [ip, bucket] of rateBuckets) {
       if (bucket.resetAt <= now) rateBuckets.delete(ip);
     }
+    for (const [id, bucket] of mailboxRateBuckets) {
+      if (bucket.resetAt <= now) mailboxRateBuckets.delete(id);
+    }
   }, 60_000);
   sweep.unref();
 
@@ -148,6 +169,17 @@ export function createRelayServer(options = {}) {
     }
     bucket.count += 1;
     return bucket.count > rateLimitPerMin;
+  }
+
+  function mailboxRateLimited(id) {
+    const now = Date.now();
+    let bucket = mailboxRateBuckets.get(id);
+    if (!bucket || bucket.resetAt <= now) {
+      bucket = { count: 0, resetAt: now + 60_000 };
+      mailboxRateBuckets.set(id, bucket);
+    }
+    bucket.count += 1;
+    return bucket.count > mailboxRateLimitPerMin;
   }
 
   function messagesAfter(box, after) {
@@ -270,7 +302,7 @@ export function createRelayServer(options = {}) {
 
     if (url.pathname === '/healthz') {
       if (req.method !== 'GET') return sendError(res, 405, 'method_not_allowed');
-      return sendJson(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true, service: 'musedesk-relay', version: RELAY_VERSION });
     }
 
     // Simple fixed-window per-IP rate limit (direct peer IP; behind a
@@ -287,7 +319,11 @@ export function createRelayServer(options = {}) {
     const match = MAILBOX_ROUTE.exec(url.pathname);
     if (!match) return sendError(res, 404, 'not_found');
     if (!MAILBOX_ID.test(match[1])) return sendError(res, 400, 'invalid_mailbox_id');
-    const box = getMailbox(match[1].toLowerCase());
+    const mailboxId = match[1].toLowerCase();
+    if (mailboxRateLimited(mailboxId)) {
+      return sendError(res, 429, 'mailbox_rate_limited', { 'retry-after': '60' });
+    }
+    const box = getMailbox(mailboxId);
     if (!box) return sendError(res, 507, 'relay_capacity_exceeded');
 
     try {
@@ -330,7 +366,7 @@ function main() {
   const server = createRelayServer({ tls });
   server.listen(port, host, () => {
     const scheme = tls ? 'https' : 'http';
-    console.log(`musedesk relay listening on ${scheme}://${host}:${port}`);
+    console.log(`musedesk relay ${RELAY_VERSION} listening on ${scheme}://${host}:${port}`);
     if (!process.env.RELAY_TOKEN) {
       console.log('musedesk relay: RELAY_TOKEN not set; mailbox access is unauthenticated');
     }

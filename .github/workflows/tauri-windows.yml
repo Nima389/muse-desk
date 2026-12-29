@@ -1,0 +1,56 @@
+name: Tauri panel app (Windows)
+
+# Builds the Tauri v2 panel shell (tauri/) into a per-user NSIS
+# installer on windows-latest. On version tags the installer is also
+# attached to the GitHub release next to the agent zip.
+
+"on":
+  push:
+    tags:
+      - "v*"
+    paths:
+      - "tauri/**"
+      - ".github/workflows/tauri-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tauri
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        run: npm install
+
+      - name: Build Tauri app (NSIS installer)
+        run: npm run build
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: musedesk-panel-tauri-windows
+          path: |
+            tauri/src-tauri/target/release/bundle/nsis/*.exe
+            tauri/src-tauri/target/release/MuseDeskPanel.exe
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            tauri/src-tauri/target/release/bundle/nsis/*.exe
+            tauri/src-tauri/target/release/MuseDeskPanel.exe

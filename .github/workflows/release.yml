@@ -1,0 +1,70 @@
+name: Release (agent zip)
+
+# Builds MuseDesk.exe on Windows (MSVC), packages the release zip with
+# SHA256SUMS, and attaches both to the GitHub release on version tags.
+# The exe icon + VERSIONINFO are embedded by build.rs via the Windows
+# SDK resource compiler (rc.exe).
+#
+# Asset naming (the auto-updater depends on it):
+#   MuseDesk-<version>-windows-x64.zip
+#   SHA256SUMS.txt   (sha256 of the zip, sha256sum format)
+#   *.sig            (optional detached minisign/signify signatures,
+#                     added manually - see scripts/sign-release.sh)
+
+"on":
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build MuseDesk.exe
+        run: cargo build --release
+
+      - name: Package release zip
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $zipName = "MuseDesk-$version-windows-x64.zip"
+          $stage = Join-Path $env:RUNNER_TEMP "MuseDesk"
+          New-Item -ItemType Directory -Force -Path "$stage/docs", "$stage/relay", "$stage/client", "dist" | Out-Null
+          Copy-Item "target/release/MuseDesk.exe" $stage
+          Copy-Item packaging/install.ps1, packaging/uninstall.ps1, packaging/README-INSTALL.txt, packaging/README-INSTALL.fa.txt $stage
+          Copy-Item README.md, README.fa.md, CHANGELOG.md, LICENSE $stage
+          Copy-Item docs/*.fa.md "$stage/docs"
+          Copy-Item relay/relay.mjs, relay/package.json, relay/README.md "$stage/relay"
+          Copy-Item client/*.mjs "$stage/client"
+          $exeHash = (Get-FileHash "$stage/MuseDesk.exe" -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  MuseDesk.exe" | Set-Content -Encoding ascii "$stage/SHA256SUMS.txt"
+          Copy-Item "$stage/SHA256SUMS.txt" "$stage/SHA256SUMS"
+          Compress-Archive -Path $stage -DestinationPath "dist/$zipName" -Force
+          $zipHash = (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  $zipName" | Set-Content -Encoding ascii "dist/SHA256SUMS.txt"
+          Copy-Item "dist/SHA256SUMS.txt" "dist/SHA256SUMS"
+          Get-ChildItem dist
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: musedesk-agent-windows-x64
+          path: dist/
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/MuseDesk-*-windows-x64.zip
+            dist/SHA256SUMS.txt
+            dist/SHA256SUMS

@@ -4,7 +4,11 @@
 use crate::commands;
 use crate::crypto::*;
 use crate::json::{self, Value};
-use crate::state::{derive_session, fingerprint_of, now_ms, Client, Shared, Tier};
+use crate::state::{
+    derive_session, derive_session_v2, fingerprint_of, negotiate_proto, now_ms,
+    ApprovalOutcome, Client, Shared, Tier, AAD_A2C_V1, AAD_A2C_V2,
+    AAD_C2A_V1, AAD_C2A_V2, AAD_PAIR_V1, AAD_PAIR_V2,
+};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
@@ -75,7 +79,7 @@ pub fn relay_url_allowed(url: &str) -> Result<(), String> {
     let local = matches!(parsed.host.as_str(), "localhost" | "127.0.0.1" | "::1");
     // The HTTP escape hatch exists only in debug builds (local tests);
     // a release binary must never send the relay token over plaintext.
-    if local || (cfg!(debug_assertions) && std::env::var("2BDESK_ALLOW_HTTP").is_ok()) {
+    if local || (cfg!(debug_assertions) && crate::state::env_flag("MUSEDESK_ALLOW_HTTP", "2BDESK_ALLOW_HTTP")) {
         return Ok(());
     }
     Err("relay روی اینترنت باید HTTPS باشد (توکن relay روی HTTP لو می‌رود)".into())
@@ -88,14 +92,105 @@ pub fn http_request(
     body: Option<&str>,
     timeout_s: u64,
 ) -> Result<(u16, String), String> {
+    let (status, _location, bytes) =
+        http_request_ex(method, url, bearer, body, timeout_s, 8 * 1024 * 1024, "application/json")?;
+    Ok((status, String::from_utf8_lossy(&bytes).to_string()))
+}
+
+/// Like http_request with a custom Accept header (GitHub API).
+pub fn http_request_accept(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    timeout_s: u64,
+    accept: &str,
+) -> Result<(u16, String), String> {
+    let (status, _location, bytes) =
+        http_request_ex(method, url, None, body, timeout_s, 8 * 1024 * 1024, accept)?;
+    Ok((status, String::from_utf8_lossy(&bytes).to_string()))
+}
+
+/// GET binary content following up to 5 redirects. Every hop (including
+/// the first) must be HTTPS (or loopback HTTP for tests) and, when
+/// `allowed_hosts` is non-empty, its host must be in the list. This is
+/// what keeps an update download from being redirected anywhere else.
+pub fn http_get_bytes(
+    url: &str,
+    max_bytes: usize,
+    allowed_hosts: &[&str],
+    timeout_s: u64,
+) -> Result<(u16, Vec<u8>), String> {
+    let mut current = url.to_string();
+    for _hop in 0..=5 {
+        let parsed = parse_url(&current)?;
+        let local = matches!(parsed.host.as_str(), "localhost" | "127.0.0.1" | "::1");
+        if !parsed.https && !local {
+            return Err("دانلود فقط از HTTPS مجاز است".into());
+        }
+        if !allowed_hosts.is_empty() && !allowed_hosts.contains(&parsed.host.as_str()) {
+            return Err(format!("میزبان دانلود مجاز نیست: {}", parsed.host));
+        }
+        let (status, location, bytes) = http_request_ex(
+            "GET",
+            &current,
+            None,
+            None,
+            timeout_s,
+            max_bytes,
+            "application/octet-stream",
+        )?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let location = location.ok_or("پاسخ redirect بدون Location")?;
+            current = if location.starts_with("https://") || location.starts_with("http://") {
+                location
+            } else if let Some(rest) = location.strip_prefix('/') {
+                format!(
+                    "{}://{}/{}",
+                    if parsed.https { "https" } else { "http" },
+                    authority_header(&parsed),
+                    rest
+                )
+            } else {
+                return Err("Location نامعتبر در redirect".into());
+            };
+            continue;
+        }
+        return Ok((status, bytes));
+    }
+    Err("redirect بیش از حد".into())
+}
+
+/// Core request returning (status, Location header, body bytes).
+/// Redirects are never followed automatically (WinHTTP policy NEVER;
+/// plain HTTP does not follow either) so callers decide.
+fn http_request_ex(
+    method: &str,
+    url: &str,
+    bearer: Option<&str>,
+    body: Option<&str>,
+    timeout_s: u64,
+    max_bytes: usize,
+    accept: &str,
+) -> Result<(u16, Option<String>, Vec<u8>), String> {
     let parsed = parse_url(url)?;
     if parsed.https {
         #[cfg(windows)]
         {
-            return winhttp::request(method, &parsed.host, parsed.port, &parsed.path, bearer, body, timeout_s);
+            return winhttp::request(
+                method,
+                &parsed.host,
+                parsed.port,
+                &parsed.path,
+                bearer,
+                body,
+                timeout_s,
+                max_bytes,
+                accept,
+            );
         }
         #[cfg(not(windows))]
         {
+            let _ = (method, bearer, body, timeout_s, max_bytes, accept);
             return Err("HTTPS در بیلد لینوکسی پشتیبانی نمی‌شود (روی ویندوز با WinHTTP کار می‌کند)".into());
         }
     }
@@ -113,8 +208,12 @@ pub fn http_request(
         .set_write_timeout(Some(Duration::from_secs(15)))
         .ok();
     let mut req = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: application/json\r\n",
-        method, parsed.path, authority_header(&parsed)
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: {}\r\nUser-Agent: MuseDesk/{}\r\n",
+        method,
+        parsed.path,
+        authority_header(&parsed),
+        accept,
+        env!("CARGO_PKG_VERSION")
     );
     if let Some(token) = bearer {
         if !token.is_empty() {
@@ -136,15 +235,12 @@ pub fn http_request(
         .write_all(req.as_bytes())
         .map_err(|e| format!("ارسال به relay: {}", e))?;
     let mut raw = Vec::new();
-    // Cap the response: a hostile/broken relay must not exhaust memory.
+    // Cap the response: a hostile/broken server must not exhaust memory.
     stream
-        .take(8 * 1024 * 1024 + 1)
+        .take((max_bytes + 1024 * 1024) as u64)
         .read_to_end(&mut raw)
         .map_err(|e| format!("خواندن از relay: {}", e))?;
-    if raw.len() > 8 * 1024 * 1024 {
-        return Err("پاسخ relay بیش از حد بزرگ است".into());
-    }
-    parse_http_response(&raw)
+    parse_http_response_bytes(&raw, max_bytes)
 }
 
 fn authority_header(url: &Url) -> String {
@@ -161,42 +257,60 @@ fn authority_header(url: &Url) -> String {
     }
 }
 
-fn parse_http_response(raw: &[u8]) -> Result<(u16, String), String> {
-    let text = String::from_utf8_lossy(raw);
-    let mut parts = text.splitn(2, "\r\n\r\n");
-    let head = parts.next().unwrap_or("");
-    let body = parts.next().unwrap_or("");
+fn parse_http_response_bytes(
+    raw: &[u8],
+    max_bytes: usize,
+) -> Result<(u16, Option<String>, Vec<u8>), String> {
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("پاسخ HTTP نامعتبر")?;
+    let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+    let body = &raw[header_end + 4..];
     let status: u16 = head
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|s| s.parse().ok())
         .ok_or("پاسخ HTTP نامعتبر از relay")?;
-    let chunked = head
-        .to_lowercase()
-        .lines()
-        .any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked"));
+    let mut chunked = false;
+    let mut location = None;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let k = k.trim().to_lowercase();
+            if k == "transfer-encoding" && v.to_lowercase().contains("chunked") {
+                chunked = true;
+            } else if k == "location" {
+                location = Some(v.trim().to_string());
+            }
+        }
+    }
     let body = if chunked {
-        decode_chunked(body)
+        decode_chunked_bytes(body)
     } else {
-        body.to_string()
+        body.to_vec()
     };
-    Ok((status, body))
+    if body.len() > max_bytes {
+        return Err("پاسخ بیش از حد بزرگ است".into());
+    }
+    Ok((status, location, body))
 }
 
-fn decode_chunked(body: &str) -> String {
-    let mut out = String::new();
+fn decode_chunked_bytes(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
     let mut rest = body;
     loop {
-        let Some(nl) = rest.find("\r\n") else { break };
-        let size_str = rest[..nl].trim();
-        let Ok(size) = usize::from_str_radix(size_str, 16) else { break };
+        let Some(nl) = rest.windows(2).position(|w| w == b"\r\n") else { break };
+        let size_str = String::from_utf8_lossy(&rest[..nl]).trim().to_string();
+        let Ok(size) = usize::from_str_radix(size_str.split(';').next().unwrap_or(""), 16) else {
+            break;
+        };
         if size == 0 {
             break;
         }
         let start = nl + 2;
         let end = (start + size).min(rest.len());
-        out.push_str(&rest[start..end]);
+        out.extend_from_slice(&rest[start..end]);
         rest = &rest[(end + 2).min(rest.len())..];
     }
     out
@@ -246,9 +360,11 @@ mod winhttp {
         bearer: Option<&str>,
         body: Option<&str>,
         timeout_s: u64,
-    ) -> Result<(u16, String), String> {
+        max_bytes: usize,
+        accept: &str,
+    ) -> Result<(u16, Option<String>, Vec<u8>), String> {
         unsafe {
-            let agent = wide("2BDesk/0.1");
+            let agent = wide(&format!("MuseDesk/{}", env!("CARGO_PKG_VERSION")));
             // WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY = 4
             let session = WinHttpOpen(agent.as_ptr(), 4, std::ptr::null(), std::ptr::null(), 0);
             if session.is_null() {
@@ -289,7 +405,7 @@ mod winhttp {
                             &mut redirect_policy as *mut u32 as *mut c_void,
                             4,
                         );
-                        let mut headers = String::from("Accept: application/json\r\n");
+                        let mut headers = format!("Accept: {}\r\n", accept);
                         if let Some(token) = bearer {
                             if !token.is_empty() {
                                 if token.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -332,6 +448,31 @@ mod winhttp {
                             &mut status_len,
                             &mut index,
                         );
+                        // Location header (WINHTTP_QUERY_LOCATION = 33),
+                        // for manual redirect handling by the caller.
+                        let location = {
+                            let mut buf = vec![0u16; 4096];
+                            let mut len = (buf.len() * 2) as u32;
+                            let mut idx = 0u32;
+                            let ok = WinHttpQueryHeaders(
+                                request,
+                                33,
+                                std::ptr::null(),
+                                buf.as_mut_ptr() as *mut c_void,
+                                &mut len,
+                                &mut idx,
+                            );
+                            if ok != 0 && len >= 2 {
+                                let units = (len as usize / 2).min(buf.len());
+                                let end = buf[..units]
+                                    .iter()
+                                    .position(|&c| c == 0)
+                                    .unwrap_or(units);
+                                Some(String::from_utf16_lossy(&buf[..end]))
+                            } else {
+                                None
+                            }
+                        };
                         let mut data = Vec::new();
                         loop {
                             let mut buf = [0u8; 16384];
@@ -349,11 +490,11 @@ mod winhttp {
                                 break;
                             }
                             data.extend_from_slice(&buf[..read as usize]);
-                            if data.len() > 8 * 1024 * 1024 {
-                                return Err("پاسخ relay بیش از حد بزرگ است".into());
+                            if data.len() > max_bytes {
+                                return Err("پاسخ بیش از حد بزرگ است".into());
                             }
                         }
-                        Ok((status as u16, String::from_utf8_lossy(&data).to_string()))
+                        Ok((status as u16, location, data))
                     })();
                     WinHttpCloseHandle(request);
                     result
@@ -431,9 +572,14 @@ fn nonce_for_seq(seq: u64) -> [u8; 12] {
     nonce
 }
 
+#[cfg(test)]
 fn envelope(from: &str, seq: u64, nonce: &[u8; 12], ct: &[u8]) -> Value {
+    envelope_v(from, seq, nonce, ct, 1)
+}
+
+fn envelope_v(from: &str, seq: u64, nonce: &[u8; 12], ct: &[u8], version: u64) -> Value {
     Value::obj(vec![
-        ("v", Value::from(1u64)),
+        ("v", Value::from(version)),
         ("from", Value::from(from)),
         ("seq", Value::from(seq)),
         ("nonce", Value::from(b64_encode(nonce))),
@@ -447,14 +593,19 @@ fn envelope(from: &str, seq: u64, nonce: &[u8; 12], ct: &[u8]) -> Value {
 /// seq-derived nonce, which binds seq to the ciphertext. Without this a
 /// relay could replay an old command with a bumped seq and the agent
 /// would execute it again.
-fn decrypt_envelope(
+///
+/// `aads` are tried in order: v2 musedesk labels first, then the legacy
+/// 2bdesk labels, so an old client still talks to a new agent.
+fn decrypt_envelope_ex(
     key: &[u8; 32],
-    aad: &[u8],
+    aads: &[&[u8]],
     envelope: &Value,
     expected_from: &str,
     session_seq_nonce: bool,
+    expected_versions: &[u64],
 ) -> Option<(u64, Value)> {
-    if envelope.get("v").and_then(|v| v.as_u64()) != Some(1) {
+    let version = envelope.get("v").and_then(|v| v.as_u64())?;
+    if !expected_versions.contains(&version) {
         return None;
     }
     if envelope.get("from").and_then(|v| v.as_str()) != Some(expected_from) {
@@ -479,19 +630,86 @@ fn decrypt_envelope(
     if ct.len() > 4 * 1024 * 1024 {
         return None;
     }
-    let pt = aead_decrypt(key, &nonce, aad, &ct)?;
-    let value = json::parse(std::str::from_utf8(&pt).ok()?).ok()?;
-    Some((seq, value))
+    for aad in aads {
+        if let Some(pt) = aead_decrypt(key, &nonce, aad, &ct) {
+            let value = json::parse(std::str::from_utf8(&pt).ok()?).ok()?;
+            return Some((seq, value));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+fn decrypt_envelope(
+    key: &[u8; 32],
+    aad: &[u8],
+    envelope: &Value,
+    expected_from: &str,
+    session_seq_nonce: bool,
+) -> Option<(u64, Value)> {
+    decrypt_envelope_ex(key, &[aad], envelope, expected_from, session_seq_nonce, &[1])
+}
+
+/// How a message arrived, so the reply goes back the same way. Sending
+/// uses v2 labels/keys only when the peer negotiated v2 (hello or v2
+/// pairing); otherwise legacy v1 labels keep the old client working.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Transport {
+    /// Legacy static keys + 2bdesk labels, envelope v=1.
+    V1,
+    /// Static keys but musedesk v2 labels, envelope v=2 (peer sent v2
+    /// envelope without an ephemeral session).
+    V2Static,
+    /// Ephemeral session keys + musedesk v2 labels, envelope v=2.
+    V2Session,
 }
 
 // ---------- pairing loop ----------
+/// Pairing label set: v1 keeps a v0.1 client able to pair; v2 is the
+/// MuseDesk rename. The agent polls both pairing mailboxes and replies
+/// with the same label set the hello arrived on.
+struct PairLabels {
+    version: u64,
+    mailbox_prefix: &'static [u8],
+    key_info: &'static [u8],
+    aad: &'static [u8],
+}
+
+const PAIR_V1: PairLabels = PairLabels {
+    version: 1,
+    mailbox_prefix: b"2bdesk/pair-mailbox/v1",
+    key_info: b"2bdesk/pair-key/v1",
+    aad: AAD_PAIR_V1,
+};
+const PAIR_V2: PairLabels = PairLabels {
+    version: 2,
+    mailbox_prefix: b"musedesk/pair-mailbox/v2",
+    key_info: b"musedesk/pair-key/v2",
+    aad: AAD_PAIR_V2,
+};
+
+fn pair_mailbox(secret: &[u8], labels: &PairLabels) -> String {
+    let mut input = labels.mailbox_prefix.to_vec();
+    input.extend_from_slice(secret);
+    sha256_hex(&input)
+}
+
+fn pair_key(secret: &[u8], labels: &PairLabels) -> [u8; 32] {
+    let v = hkdf_sha256(secret, &[], labels.key_info, 32);
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&v);
+    key
+}
+
 pub fn start_pairing_loop(shared: Arc<Shared>) {
     std::thread::spawn(move || loop {
         let pairing = {
             let st = shared.inner.lock().unwrap();
-            st.pairing.as_ref().map(|p| (p.secret.clone(), p.expires_at, p.cursor))
+            st.pairing
+                .as_ref()
+                .map(|p| (p.secret.clone(), p.expires_at, p.cursor, p.cursor_v2))
         };
-        let Some((secret, expires_at, cursor)) = pairing else {
+        let Some((secret, expires_at, cursor, cursor_v2)) = pairing else {
             std::thread::sleep(Duration::from_secs(2));
             continue;
         };
@@ -502,45 +720,66 @@ pub fn start_pairing_loop(shared: Arc<Shared>) {
             shared.audit("pairing", "expired", "کد جفت‌سازی منقضی شد");
             continue;
         }
-        let mut mailbox_input = b"2bdesk/pair-mailbox/v1".to_vec();
-        mailbox_input.extend_from_slice(&secret);
-        let mailbox = sha256_hex(&mailbox_input);
-        let pair_key_vec = hkdf_sha256(&secret, &[], b"2bdesk/pair-key/v1", 32);
-        let mut pair_key = [0u8; 32];
-        pair_key.copy_from_slice(&pair_key_vec);
-
-        match relay_poll(&shared, &mailbox, cursor, 10) {
-            Ok(messages) => {
-                set_relay_status(&shared, true, "");
-                for (msg_cursor, env) in messages {
-                    {
-                        let mut st = shared.inner.lock().unwrap();
-                        if let Some(p) = st.pairing.as_mut() {
-                            p.cursor = msg_cursor;
-                        }
-                    }
-                    if env.get("from").and_then(|v| v.as_str()) != Some("client") {
-                        continue;
-                    }
-                    let Some((_, hello)) = decrypt_envelope(&pair_key, b"2bdesk-pair-v1", &env, "client", false) else {
-                        continue;
-                    };
-                    if hello.get("type").and_then(|v| v.as_str()) != Some("pair_hello") {
-                        continue;
-                    }
-                    handle_pair_hello(&shared, &pair_key, &mailbox, &hello);
-                    break;
-                }
+        // Poll the v2 mailbox first, then the legacy v1 mailbox, so both
+        // new and old clients can pair with the same code.
+        let mut handled = false;
+        for (labels, cur) in [(&PAIR_V2, cursor_v2), (&PAIR_V1, cursor)] {
+            if handled {
+                break;
             }
-            Err(e) => {
-                set_relay_status(&shared, false, &e);
-                std::thread::sleep(Duration::from_secs(3));
+            let mailbox = pair_mailbox(&secret, labels);
+            let key = pair_key(&secret, labels);
+            match relay_poll(&shared, &mailbox, cur, 5) {
+                Ok(messages) => {
+                    set_relay_status(&shared, true, "");
+                    for (msg_cursor, env) in messages {
+                        {
+                            let mut st = shared.inner.lock().unwrap();
+                            if let Some(p) = st.pairing.as_mut() {
+                                if labels.version == 2 {
+                                    p.cursor_v2 = msg_cursor;
+                                } else {
+                                    p.cursor = msg_cursor;
+                                }
+                            }
+                        }
+                        if env.get("from").and_then(|v| v.as_str()) != Some("client") {
+                            continue;
+                        }
+                        let Some((_, hello)) = decrypt_envelope_ex(
+                            &key,
+                            &[labels.aad],
+                            &env,
+                            "client",
+                            false,
+                            &[labels.version],
+                        ) else {
+                            continue;
+                        };
+                        if hello.get("type").and_then(|v| v.as_str()) != Some("pair_hello") {
+                            continue;
+                        }
+                        handle_pair_hello(&shared, &key, &mailbox, &hello, labels);
+                        handled = true;
+                        break;
+                    }
+                }
+                Err(e) => {
+                    set_relay_status(&shared, false, &e);
+                    std::thread::sleep(Duration::from_secs(2));
+                }
             }
         }
     });
 }
 
-fn handle_pair_hello(shared: &Arc<Shared>, pair_key: &[u8; 32], mailbox: &str, hello: &Value) {
+fn handle_pair_hello(
+    shared: &Arc<Shared>,
+    pair_key: &[u8; 32],
+    mailbox: &str,
+    hello: &Value,
+    labels: &PairLabels,
+) {
     let client_name = hello
         .get("client_name")
         .and_then(|v| v.as_str())
@@ -584,12 +823,27 @@ fn handle_pair_hello(shared: &Arc<Shared>, pair_key: &[u8; 32], mailbox: &str, h
         }
     }
     let fingerprint = fingerprint_of(&client_pub);
+    // Protocol negotiation: explicit proto=2 opts into the ephemeral
+    // session; anything else stays on v1 static keys + legacy labels.
+    let proto = negotiate_proto(hello.get("proto").and_then(|v| v.as_u64()));
+    let client_eph_pub = hello
+        .get("eph_pub")
+        .and_then(|v| v.as_str())
+        .and_then(b64_decode)
+        .filter(|b| b.len() == 32)
+        .map(|b| {
+            let mut k = [0u8; 32];
+            k.copy_from_slice(&b);
+            k
+        });
 
     let summary = format!(
-        "جفت‌سازی دستگاه «{}» (اثر انگشت {}) با سطح دسترسی «فقط مشاهده»",
-        client_name, fingerprint
+        "جفت‌سازی دستگاه «{}» (اثر انگشت {}، پروتکل v{}) با سطح دسترسی «فقط مشاهده»",
+        client_name, fingerprint, proto
     );
-    let approved = shared.request_approval("pairing", &summary, None);
+    let risk = crate::risk::assess("pairing", &Value::Obj(vec![]));
+    let outcome = shared.request_approval("pairing", &summary, None, &risk);
+    let approved = outcome == ApprovalOutcome::Approved;
 
     let device_nonce = random_vec(16);
     let (device_priv, device_name) = {
@@ -601,6 +855,30 @@ fn handle_pair_hello(shared: &Arc<Shared>, pair_key: &[u8; 32], mailbox: &str, h
     let reply = if approved {
         let (k_c2a, k_a2c, mb_agent, mb_client) =
             derive_session(&device_priv, &client_pub, &client_nonce, &device_nonce);
+        // v2 client that sent an ephemeral key gets a session right
+        // away; otherwise it can hello after pairing.
+        let mut agent_eph_pub: Option<[u8; 32]> = None;
+        let session = if proto == 2 {
+            client_eph_pub.and_then(|eph| {
+                let mut agent_eph_priv = [0u8; 32];
+                random_bytes(&mut agent_eph_priv);
+                let derived = derive_session_v2(
+                    &device_priv,
+                    &client_pub,
+                    &agent_eph_priv,
+                    &eph,
+                    &client_nonce,
+                    &device_nonce,
+                );
+                if derived.is_some() {
+                    agent_eph_pub = Some(x25519_public(&agent_eph_priv));
+                }
+                derived
+            })
+        } else {
+            None
+        };
+        let session_active = session.is_some();
         {
             let mut st = shared.inner.lock().unwrap();
             st.clients.retain(|c| c.fingerprint != fingerprint);
@@ -620,18 +898,44 @@ fn handle_pair_hello(shared: &Arc<Shared>, pair_key: &[u8; 32], mailbox: &str, h
                 k_a2c,
                 mb_agent,
                 mb_client,
+                proto_version: proto,
+                session,
             });
             st.pairing = None;
         }
         shared.save();
         shared.audit("pairing", "paired", &summary);
         crate::platform::notify("Muse Desk", &format!("دستگاه {} جفت شد", client_name));
-        Value::obj(vec![
+        let mut pairs = vec![
             ("type", Value::from("pair_accept")),
             ("device_pub", Value::from(b64_encode(&device_pub))),
             ("device_name", Value::from(device_name)),
             ("nonce", Value::from(b64_encode(&device_nonce))),
-        ])
+            ("proto", Value::from(proto)),
+            ("version", Value::from(env!("CARGO_PKG_VERSION"))),
+            ("session", Value::from(session_active)),
+            (
+                "capabilities",
+                Value::Arr(
+                    [
+                        "correction",
+                        "chunked-files",
+                        "conpty",
+                        "multi-monitor",
+                        "session-v2",
+                        "update",
+                        "risk",
+                    ]
+                    .iter()
+                    .map(|c| Value::from(*c))
+                    .collect(),
+                ),
+            ),
+        ];
+        if let Some(eph) = agent_eph_pub {
+            pairs.push(("eph_pub", Value::from(b64_encode(&eph))));
+        }
+        Value::obj(pairs)
     } else {
         {
             let mut st = shared.inner.lock().unwrap();
@@ -643,8 +947,8 @@ fn handle_pair_hello(shared: &Arc<Shared>, pair_key: &[u8; 32], mailbox: &str, h
 
     let mut nonce = [0u8; 12];
     random_bytes(&mut nonce);
-    let ct = aead_encrypt(pair_key, &nonce, b"2bdesk-pair-v1", reply.to_string().as_bytes());
-    let env = envelope("agent", 0, &nonce, &ct);
+    let ct = aead_encrypt(pair_key, &nonce, labels.aad, reply.to_string().as_bytes());
+    let env = envelope_v("agent", 0, &nonce, &ct, labels.version);
     if let Err(e) = relay_post(shared, mailbox, &env) {
         set_relay_status(shared, false, &e);
     }
@@ -674,13 +978,36 @@ pub fn start_client_manager(shared: Arc<Shared>) {
     });
 }
 
+fn get_client(shared: &Arc<Shared>, fingerprint: &str) -> Option<Client> {
+    let st = shared.inner.lock().unwrap();
+    st.clients.iter().find(|c| c.fingerprint == fingerprint).cloned()
+}
+
+/// Drop an expired v2 session (1 hour) so the client re-handshakes;
+/// commands then fall back to the v1 mailbox until a new hello.
+fn expire_session_if_stale(shared: &Arc<Shared>, fingerprint: &str) {
+    let expired = {
+        let mut st = shared.inner.lock().unwrap();
+        match st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
+            Some(c) => match &c.session {
+                Some(s) if !s.is_fresh(now_ms()) => {
+                    c.session = None;
+                    true
+                }
+                _ => false,
+            },
+            None => false,
+        }
+    };
+    if expired {
+        shared.save();
+        shared.audit("session", "session-expired", fingerprint);
+    }
+}
+
 fn client_loop(shared: Arc<Shared>, fingerprint: String) {
     loop {
-        let client = {
-            let st = shared.inner.lock().unwrap();
-            st.clients.iter().find(|c| c.fingerprint == fingerprint).cloned()
-        };
-        let Some(client) = client else {
+        let Some(client) = get_client(&shared, &fingerprint) else {
             // revoked
             let mut guard = RUNNING_CLIENTS.lock().unwrap();
             if let Some(set) = guard.as_mut() {
@@ -694,7 +1021,13 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
             std::thread::sleep(Duration::from_secs(5));
             continue;
         }
-        match relay_poll(&shared, &client.mb_agent, client.cursor, 20) {
+        expire_session_if_stale(&shared, &fingerprint);
+        let client = get_client(&shared, &fingerprint).unwrap_or(client);
+        let has_session = client.session.is_some();
+        // With a live v2 session we alternate short polls on the v1 and
+        // v2 mailboxes; without one, long-poll the v1 mailbox only.
+        let wait_s = if has_session { 2 } else { 20 };
+        match relay_poll(&shared, &client.mb_agent, client.cursor, wait_s) {
             Ok(messages) => {
                 set_relay_status(&shared, true, "");
                 for (cursor, env) in messages {
@@ -708,38 +1041,82 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
                     if env.get("from").and_then(|v| v.as_str()) != Some("client") {
                         continue;
                     }
-                    let Some((seq, command)) =
-                        decrypt_envelope(&client.k_c2a, b"2bdesk/v1/c2a", &env, "client", true)
-                    else {
-                        shared.audit("relay", "decrypt-failed", "پیام نامعتبر رد شد");
-                        continue;
+                    // Static-key mailbox: accept v2 labels (renamed
+                    // client without a session) and legacy v1 labels.
+                    let env_version = env.get("v").and_then(|v| v.as_u64()).unwrap_or(1);
+                    let transport = if env_version == 2 {
+                        Transport::V2Static
+                    } else {
+                        Transport::V1
                     };
-                    // anti-replay: seq must strictly increase
-                    let accepted = {
+                    let aads: &[&[u8]] = if env_version == 2 {
+                        &[AAD_C2A_V2, AAD_C2A_V1]
+                    } else {
+                        &[AAD_C2A_V1, AAD_C2A_V2]
+                    };
+                    match decrypt_envelope_ex(&client.k_c2a, aads, &env, "client", true, &[1, 2]) {
+                        Some((seq, command)) => {
+                            process_message(&shared, &fingerprint, seq, command, transport)
+                        }
+                        None => {
+                            shared.audit("relay", "decrypt-failed", "پیام نامعتبر رد شد");
+                        }
+                    }
+                }
+                shared.save();
+            }
+            Err(e) => {
+                set_relay_status(&shared, false, &e);
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+        }
+        // v2 session mailbox.
+        let Some(client) = get_client(&shared, &fingerprint) else {
+            continue;
+        };
+        let Some(session) = client.session.clone() else {
+            continue;
+        };
+        match relay_poll(&shared, &session.mb_agent, session.cursor, 2) {
+            Ok(messages) => {
+                set_relay_status(&shared, true, "");
+                for (cursor, env) in messages {
+                    {
                         let mut st = shared.inner.lock().unwrap();
                         if let Some(c) = st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
-                            // Strictly increasing, with a sane jump cap so a
-                            // single message cannot poison seq_in forever.
-                            if seq > c.seq_in && seq <= c.seq_in.saturating_add(1_000_000) {
-                                c.seq_in = seq;
-                                true
-                            } else {
-                                false
+                            if let Some(s) = c.session.as_mut() {
+                                s.cursor = cursor;
                             }
-                        } else {
-                            false
+                            c.last_seen = now_ms();
                         }
-                    };
-                    if !accepted {
-                        shared.audit("relay", "replay-rejected", &format!("seq={}", seq));
+                    }
+                    if env.get("from").and_then(|v| v.as_str()) != Some("client") {
                         continue;
                     }
-                    shared.save();
-                    let shared_clone = shared.clone();
-                    let fp_clone = fingerprint.clone();
-                    std::thread::spawn(move || {
-                        handle_command(&shared_clone, &fp_clone, seq, &command);
-                    });
+                    let Some(seq) = env.get("seq").and_then(|v| v.as_u64()) else {
+                        continue;
+                    };
+                    let key = session.key_for("c2a", seq);
+                    match decrypt_envelope_ex(
+                        &key,
+                        &[AAD_C2A_V2, AAD_C2A_V1],
+                        &env,
+                        "client",
+                        true,
+                        &[1, 2],
+                    ) {
+                        Some((seq, command)) => process_message(
+                            &shared,
+                            &fingerprint,
+                            seq,
+                            command,
+                            Transport::V2Session,
+                        ),
+                        None => {
+                            shared.audit("relay", "decrypt-failed-v2", "پیام نامعتبر رد شد");
+                        }
+                    }
                 }
                 shared.save();
             }
@@ -751,7 +1128,155 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
     }
 }
 
-fn handle_command(shared: &Arc<Shared>, fingerprint: &str, envelope_seq: u64, command: &Value) {
+/// Anti-replay gate + dispatch. `seq` is global across v1/v2 transports
+/// and sessions, so replay protection survives re-handshakes.
+fn process_message(
+    shared: &Arc<Shared>,
+    fingerprint: &str,
+    seq: u64,
+    command: Value,
+    transport: Transport,
+) {
+    let accepted = {
+        let mut st = shared.inner.lock().unwrap();
+        if let Some(c) = st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
+            // Strictly increasing, with a sane jump cap so a single
+            // message cannot poison seq_in forever.
+            if seq > c.seq_in && seq <= c.seq_in.saturating_add(1_000_000) {
+                c.seq_in = seq;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if !accepted {
+        shared.audit("relay", "replay-rejected", &format!("seq={}", seq));
+        return;
+    }
+    shared.save();
+    if command.get("type").and_then(|v| v.as_str()) == Some("hello") {
+        handle_hello(shared, fingerprint, &command, transport);
+        return;
+    }
+    let shared_clone = shared.clone();
+    let fp_clone = fingerprint.to_string();
+    std::thread::spawn(move || {
+        handle_command(&shared_clone, &fp_clone, seq, &command, transport);
+    });
+}
+
+/// v2 session handshake over the static-key mailbox:
+/// client -> {"type":"hello","proto":2,"eph_pub":b64,"nonce":b64(16),
+///            "ts":ms,"seq":n}   (encrypted with v1 static key/labels,
+///            or v2 labels if the client already renamed)
+/// agent  -> {"type":"hello_ack","proto":2,"eph_pub":b64,
+///            "nonce":b64(16),"version":...,"epoch_messages":100,
+///            "session_max_age_s":3600}  (same static transport)
+/// Afterwards commands use the session mailboxes/keys (see
+/// state::derive_session_v2 for the exact derivation).
+fn handle_hello(shared: &Arc<Shared>, fingerprint: &str, hello: &Value, transport: Transport) {
+    let reject = |shared: &Arc<Shared>, reason: &str| {
+        shared.audit("session", "hello-rejected", reason);
+        let reply = Value::obj(vec![
+            ("type", Value::from("hello_reject")),
+            ("reason", Value::from(reason)),
+        ]);
+        send_payload(shared, fingerprint, transport, reply);
+    };
+    if transport == Transport::V2Session {
+        reject(shared, "hello must arrive on the static mailbox");
+        return;
+    }
+    if negotiate_proto(hello.get("proto").and_then(|v| v.as_u64())) != 2 {
+        reject(shared, "unsupported proto");
+        return;
+    }
+    let Some(client_eph_pub) = hello
+        .get("eph_pub")
+        .and_then(|v| v.as_str())
+        .and_then(b64_decode)
+        .filter(|b| b.len() == 32)
+        .map(|b| {
+            let mut k = [0u8; 32];
+            k.copy_from_slice(&b);
+            k
+        })
+    else {
+        reject(shared, "bad eph_pub");
+        return;
+    };
+    let client_nonce = hello
+        .get("nonce")
+        .and_then(|v| v.as_str())
+        .and_then(b64_decode)
+        .unwrap_or_default();
+    if client_nonce.len() != 16 {
+        reject(shared, "bad nonce");
+        return;
+    }
+    let ts = hello.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
+    let ts_ms = if ts > 1_000_000_000_000 { ts } else { ts * 1000 };
+    if ts_ms == 0 || now_ms().abs_diff(ts_ms) > 5 * 60 * 1000 {
+        reject(shared, "stale hello");
+        return;
+    }
+    let Some(client) = get_client(shared, fingerprint) else {
+        return;
+    };
+    let device_priv = shared.inner.lock().unwrap().device_priv;
+    let mut agent_eph_priv = [0u8; 32];
+    random_bytes(&mut agent_eph_priv);
+    let agent_nonce = random_vec(16);
+    let Some(session) = derive_session_v2(
+        &device_priv,
+        &client.pubkey,
+        &agent_eph_priv,
+        &client_eph_pub,
+        &client_nonce,
+        &agent_nonce,
+    ) else {
+        reject(shared, "bad ephemeral key");
+        return;
+    };
+    let agent_eph_pub = x25519_public(&agent_eph_priv);
+    {
+        let mut st = shared.inner.lock().unwrap();
+        if let Some(c) = st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
+            c.session = Some(session);
+            c.proto_version = 2;
+            c.last_seen = now_ms();
+        }
+    }
+    shared.save();
+    shared.audit("session", "session-v2-established", fingerprint);
+    let reply = Value::obj(vec![
+        ("type", Value::from("hello_ack")),
+        ("proto", Value::from(2u64)),
+        ("eph_pub", Value::from(b64_encode(&agent_eph_pub))),
+        ("nonce", Value::from(b64_encode(&agent_nonce))),
+        ("version", Value::from(env!("CARGO_PKG_VERSION"))),
+        (
+            "epoch_messages",
+            Value::from(crate::state::SESSION_EPOCH_MESSAGES),
+        ),
+        (
+            "session_max_age_s",
+            Value::from(crate::state::SESSION_MAX_AGE_MS / 1000),
+        ),
+    ]);
+    send_payload(shared, fingerprint, transport, reply);
+}
+
+fn handle_command(
+    shared: &Arc<Shared>,
+    fingerprint: &str,
+    envelope_seq: u64,
+    command: &Value,
+    transport: Transport,
+) {
     if command.get("type").and_then(|v| v.as_str()) != Some("command") {
         return;
     }
@@ -805,11 +1330,14 @@ fn handle_command(shared: &Arc<Shared>, fingerprint: &str, envelope_seq: u64, co
             ),
         ]),
     };
-    send_response(shared, fingerprint, &response);
+    send_payload(shared, fingerprint, transport, response);
 }
 
-fn send_response(shared: &Arc<Shared>, fingerprint: &str, response: &Value) {
-    // allocate seq + get keys/mailbox
+/// Allocate the next seq_out and send one payload on the given
+/// transport. A V2Session reply whose session has since expired or been
+/// replaced falls back to the v1 static mailbox so the client (which
+/// keeps polling it for hello_ack) can still read it.
+fn send_payload(shared: &Arc<Shared>, fingerprint: &str, transport: Transport, payload: Value) {
     let allocated = {
         let mut st = shared.inner.lock().unwrap();
         st.clients
@@ -817,18 +1345,33 @@ fn send_response(shared: &Arc<Shared>, fingerprint: &str, response: &Value) {
             .find(|c| c.fingerprint == fingerprint)
             .map(|c| {
                 c.seq_out += 1;
-                (c.seq_out, c.k_a2c, c.mb_client.clone())
+                let seq = c.seq_out;
+                let (key, mailbox, aad, version): ([u8; 32], String, &'static [u8], u64) =
+                    match transport {
+                        Transport::V2Session => match &c.session {
+                            Some(session) => (
+                                session.key_for("a2c", seq),
+                                session.mb_client.clone(),
+                                AAD_A2C_V2,
+                                2,
+                            ),
+                            None => (c.k_a2c, c.mb_client.clone(), AAD_A2C_V1, 1),
+                        },
+                        Transport::V2Static => (c.k_a2c, c.mb_client.clone(), AAD_A2C_V2, 2),
+                        Transport::V1 => (c.k_a2c, c.mb_client.clone(), AAD_A2C_V1, 1),
+                    };
+                (seq, key, mailbox, aad, version)
             })
     };
-    let Some((seq, key, mailbox)) = allocated else {
+    let Some((seq, key, mailbox, aad, version)) = allocated else {
         return;
     };
     shared.save();
-    let mut response = response.clone();
-    response.set("seq", Value::from(seq));
+    let mut payload = payload;
+    payload.set("seq", Value::from(seq));
     let nonce = nonce_for_seq(seq);
-    let ct = aead_encrypt(&key, &nonce, b"2bdesk/v1/a2c", response.to_string().as_bytes());
-    let env = envelope("agent", seq, &nonce, &ct);
+    let ct = aead_encrypt(&key, &nonce, aad, payload.to_string().as_bytes());
+    let env = envelope_v("agent", seq, &nonce, &ct, version);
     for attempt in 0..3 {
         match relay_post(shared, &mailbox, &env) {
             Ok(()) => return,
@@ -874,4 +1417,24 @@ mod tests {
         // Wrong direction.
         assert!(decrypt_envelope(&key, b"2bdesk/v1/c2a", &env, "agent", true).is_none());
     }
+    #[test]
+    fn label_fallback_accepts_old_and_new() {
+        let key = [9u8; 32];
+        let command = Value::obj(vec![("type", Value::from("command")), ("seq", Value::from(3u64))]);
+        let nonce = nonce_for_seq(3);
+        // Old client: v1 envelope + legacy AAD.
+        let ct_old = aead_encrypt(&key, &nonce, AAD_C2A_V1, command.to_string().as_bytes());
+        let env_old = envelope_v("client", 3, &nonce, &ct_old, 1);
+        assert!(decrypt_envelope_ex(&key, &[AAD_C2A_V2, AAD_C2A_V1], &env_old, "client", true, &[1, 2]).is_some());
+        // New client: v2 envelope + musedesk AAD.
+        let ct_new = aead_encrypt(&key, &nonce, AAD_C2A_V2, command.to_string().as_bytes());
+        let env_new = envelope_v("client", 3, &nonce, &ct_new, 2);
+        assert!(decrypt_envelope_ex(&key, &[AAD_C2A_V2, AAD_C2A_V1], &env_new, "client", true, &[1, 2]).is_some());
+        // Wrong-direction AAD never decrypts.
+        assert!(decrypt_envelope_ex(&key, &[AAD_A2C_V2, AAD_A2C_V1], &env_new, "client", true, &[1, 2]).is_none());
+        // Pairing label sets are distinct.
+        assert_ne!(pair_mailbox(b"secret", &PAIR_V1), pair_mailbox(b"secret", &PAIR_V2));
+        assert_ne!(pair_key(b"secret", &PAIR_V1), pair_key(b"secret", &PAIR_V2));
+    }
+
 }

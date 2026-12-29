@@ -1,1 +1,13 @@
-{"description":"Blind in-memory mailbox relay for Muse Desk (stores opaque encrypted envelopes only)","engines":{"node":">=20"},"name":"musedesk-relay","private":true,"scripts":{"start":"node relay.mjs"},"type":"module","version":"0.1.0"}
+{
+  "description": "Blind in-memory mailbox relay for Muse Desk (stores opaque encrypted envelopes only)",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "musedesk-relay",
+  "private": true,
+  "scripts": {
+    "start": "node relay.mjs"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}

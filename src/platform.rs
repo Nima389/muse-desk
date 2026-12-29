@@ -32,7 +32,7 @@ pub fn open_target(target: &str) -> Result<(), String> {
     {
         let _ = target;
         // In tests/headless Linux we do not actually launch anything.
-        if cfg!(debug_assertions) && std::env::var("2BDESK_TEST_MODE").is_ok() {
+        if cfg!(debug_assertions) && crate::state::env_flag("MUSEDESK_TEST_MODE", "2BDESK_TEST_MODE") {
             return Ok(());
         }
         std::process::Command::new("xdg-open")
@@ -43,6 +43,65 @@ pub fn open_target(target: &str) -> Result<(), String> {
     }
 }
 
+
+/// How the panel was opened: the Tauri desktop app when present,
+/// otherwise the default browser (fallback only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelOpen {
+    TauriApp,
+    Browser,
+}
+
+/// Candidate locations for the Tauri panel app, most specific first:
+/// next to the agent exe, then the per-user install folder.
+pub fn panel_app_candidates() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join("MuseDeskPanel.exe"));
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        out.push(
+            std::path::PathBuf::from(local)
+                .join("MuseDesk")
+                .join("MuseDeskPanel.exe"),
+        );
+    }
+    out
+}
+
+/// Pure preference logic (unit-tested): first existing candidate wins.
+pub fn choose_panel_app(
+    candidates: &[std::path::PathBuf],
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    candidates.iter().find(|c| exists(c)).cloned()
+}
+
+/// Open the local panel. Prefers the Tauri app (MuseDeskPanel.exe);
+/// the panel URL (with UI token) is passed via the MUSEDESK_PANEL_URL
+/// environment variable, never on the command line and never logged.
+/// Falls back to the browser only when the Tauri app is absent or
+/// fails to start.
+pub fn open_panel(url: &str) -> Result<PanelOpen, String> {
+    let candidates = panel_app_candidates();
+    if let Some(app) = choose_panel_app(&candidates, |c| c.is_file()) {
+        let spawned = std::process::Command::new(&app)
+            .env("MUSEDESK_PANEL_URL", url)
+            .current_dir(app.parent().unwrap_or_else(|| std::path::Path::new(".")))
+            .spawn();
+        match spawned {
+            Ok(_) => return Ok(PanelOpen::TauriApp),
+            Err(_) => {
+                // Fall through to the browser; do not leak the URL
+                // (it carries the UI token) into errors/logs.
+            }
+        }
+    }
+    open_target(url).map(|_| PanelOpen::Browser)
+}
+
 pub fn open_with(program: &str, arg: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -51,7 +110,7 @@ pub fn open_with(program: &str, arg: &Path) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (program, arg);
-        if cfg!(debug_assertions) && std::env::var("2BDESK_TEST_MODE").is_ok() {
+        if cfg!(debug_assertions) && crate::state::env_flag("MUSEDESK_TEST_MODE", "2BDESK_TEST_MODE") {
             return Ok(());
         }
         std::process::Command::new(program)
@@ -182,7 +241,7 @@ pub fn clipboard_write(text: &str) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = text;
-        if cfg!(debug_assertions) && std::env::var("2BDESK_TEST_MODE").is_ok() {
+        if cfg!(debug_assertions) && crate::state::env_flag("MUSEDESK_TEST_MODE", "2BDESK_TEST_MODE") {
             return Ok(());
         }
         Err("clipboard فقط روی ویندوز پشتیبانی می‌شود".into())
@@ -201,16 +260,81 @@ pub fn notify(title: &str, body: &str) -> bool {
     }
 }
 
-/// Returns (bmp_bytes, width, height)
-pub fn screenshot() -> Result<(Vec<u8>, u32, u32), String> {
+/// One display in virtual-desktop coordinates (the same coordinate
+/// space synthetic input uses; origins can be negative).
+#[derive(Clone, Debug)]
+pub struct Monitor {
+    pub index: i64,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub primary: bool,
+}
+
+impl Monitor {
+    pub fn to_json(&self) -> Value {
+        Value::obj(vec![
+            ("index", Value::from(self.index)),
+            ("name", Value::from(self.name.clone())),
+            ("x", Value::from(self.x as i64)),
+            ("y", Value::from(self.y as i64)),
+            ("width", Value::from(self.width as i64)),
+            ("height", Value::from(self.height as i64)),
+            ("primary", Value::from(self.primary)),
+        ])
+    }
+}
+
+pub fn monitors() -> Vec<Monitor> {
     #[cfg(windows)]
     {
-        win::screenshot()
+        win::monitors()
     }
     #[cfg(not(windows))]
     {
+        vec![Monitor {
+            index: 0,
+            name: "primary".to_string(),
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            primary: true,
+        }]
+    }
+}
+
+/// Which display to capture: primary (default), one monitor by index,
+/// or the whole virtual desktop ("all", index -1 in the result).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CaptureTarget {
+    Primary,
+    Monitor(i64),
+    All,
+}
+
+/// Returns (bmp_bytes, image_width, image_height, captured_geometry).
+/// Image size may be downscaled; geometry is the real desktop region.
+pub fn screenshot_target(
+    target: CaptureTarget,
+) -> Result<(Vec<u8>, u32, u32, Monitor), String> {
+    #[cfg(windows)]
+    {
+        win::screenshot_target(target)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
         Err("screenshot فقط روی ویندوز پشتیبانی می‌شود".into())
     }
+}
+
+/// Returns (bmp_bytes, width, height) of the primary display.
+#[allow(dead_code)]
+pub fn screenshot() -> Result<(Vec<u8>, u32, u32), String> {
+    screenshot_target(CaptureTarget::Primary).map(|(b, w, h, _)| (b, w, h))
 }
 
 pub fn input_move(x: i32, y: i32) -> Result<(), String> {
@@ -282,6 +406,61 @@ pub fn power_action(action: &str) -> Result<(), String> {
     {
         let _ = action;
         Err("فقط روی ویندوز پشتیبانی می‌شود".into())
+    }
+}
+
+/// Windows ConPTY pseudo-console session. On non-Windows this is an
+/// empty stub (terminals always use pipes there).
+pub struct ConPty {
+    #[cfg(windows)]
+    inner: win::ConPtyInner,
+}
+
+impl ConPty {
+    pub fn exit_code(&self) -> Option<u32> {
+        #[cfg(windows)]
+        {
+            self.inner.exit_code()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+    pub fn terminate(&mut self) {
+        #[cfg(windows)]
+        {
+            self.inner.terminate();
+        }
+    }
+}
+
+/// Spawn `command_line` attached to a fresh ConPTY (120x30) in `cwd`
+/// with the MuseDesk child markers set and relay secrets removed.
+/// Returns (pty, pid, stdin writer, merged stdout reader).
+/// Err on non-Windows or when ConPTY is unavailable (caller falls back
+/// to plain pipes).
+pub fn spawn_conpty(
+    command_line: &str,
+    cwd: &Path,
+) -> Result<
+    (
+        ConPty,
+        u32,
+        Box<dyn std::io::Write + Send>,
+        Box<dyn std::io::Read + Send>,
+    ),
+    String,
+> {
+    #[cfg(windows)]
+    {
+        let (inner, pid, stdin, stdout) = win::spawn_conpty(command_line, cwd)?;
+        Ok((ConPty { inner }, pid, stdin, stdout))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (command_line, cwd);
+        Err("ConPTY فقط روی ویندوز است".into())
     }
 }
 
@@ -452,6 +631,21 @@ pub mod win {
         fn GetLastError() -> u32;
         fn CreateMutexW(attrs: *mut c_void, initial: i32, name: *const u16) -> *mut c_void;
         fn Sleep(ms: u32);
+        // ConPTY + process creation
+        fn CreatePipe(read: *mut *mut c_void, write: *mut *mut c_void, attrs: *mut SecurityAttributes, size: u32) -> i32;
+        fn CreatePseudoConsole(size: Coord, input: *mut c_void, output: *mut c_void, flags: u32, console: *mut *mut c_void) -> i32;
+        fn ClosePseudoConsole(console: *mut c_void);
+        fn InitializeProcThreadAttributeList(list: *mut c_void, count: u32, flags: u32, size: *mut usize) -> i32;
+        fn UpdateProcThreadAttribute(list: *mut c_void, flags: u32, attribute: usize, value: *mut c_void, size: usize, prev: *mut c_void, ret_size: *mut usize) -> i32;
+        fn DeleteProcThreadAttributeList(list: *mut c_void);
+        fn CreateProcessW(
+            app: *const u16, cmdline: *mut u16, proc_attrs: *mut c_void, thread_attrs: *mut c_void,
+            inherit: i32, flags: u32, env: *mut c_void, cwd: *const u16,
+            startup: *mut StartupInfoExW, info: *mut ProcessInformation,
+        ) -> i32;
+        fn GetExitCodeProcess(process: *mut c_void, code: *mut u32) -> i32;
+        fn ReadFile(handle: *mut c_void, buf: *mut u8, to_read: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
+        fn WriteFile(handle: *mut c_void, buf: *const u8, to_write: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
     }
 
     #[link(name = "user32")]
@@ -495,6 +689,12 @@ pub mod win {
         fn LoadIconW(instance: *mut c_void, name: *const u16) -> *mut c_void;
         fn LockWorkStation() -> i32;
         fn MessageBoxW(h: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        fn EnumDisplayMonitors(
+            dc: *mut c_void, clip: *mut Rect,
+            cb: extern "system" fn(*mut c_void, *mut c_void, *mut Rect, isize) -> i32,
+            param: isize,
+        ) -> i32;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfoW) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -544,6 +744,7 @@ pub mod win {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcess() -> *mut c_void;
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
         fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
     }
 
@@ -697,6 +898,74 @@ pub mod win {
         attrs: u32,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MonitorInfoW {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        flags: u32,
+        device: [u16; 32],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        descriptor: *mut c_void,
+        inherit_handle: i32,
+    }
+
+    #[repr(C)]
+    struct StartupInfoW {
+        cb: u32,
+        reserved: *mut u16,
+        desktop: *mut u16,
+        title: *mut u16,
+        x: u32,
+        y: u32,
+        x_size: u32,
+        y_size: u32,
+        x_count_chars: u32,
+        y_count_chars: u32,
+        fill_attribute: u32,
+        flags: u32,
+        show_window: u16,
+        reserved2_count: u16,
+        reserved2: *mut u8,
+        std_input: *mut c_void,
+        std_output: *mut c_void,
+        std_error: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct StartupInfoExW {
+        startup: StartupInfoW,
+        attribute_list: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct ProcessInformation {
+        process: *mut c_void,
+        thread: *mut c_void,
+        process_id: u32,
+        thread_id: u32,
+    }
+
     pub fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -722,7 +991,7 @@ pub mod win {
             if (result as isize) > 32 {
                 Ok(())
             } else {
-                Err(format!("ShellExecute failed ({}) for {}", result as isize, target))
+                Err(format!("ShellExecute failed ({})", result as isize))
             }
         }
     }
@@ -971,10 +1240,97 @@ pub mod win {
         }
     }
 
-    pub fn screenshot() -> Result<(Vec<u8>, u32, u32), String> {
+    extern "system" fn monitor_cb(
+        monitor: *mut c_void,
+        _dc: *mut c_void,
+        _rect: *mut Rect,
+        param: isize,
+    ) -> i32 {
         unsafe {
-            let width = GetSystemMetrics(0); // SM_CXSCREEN
-            let height = GetSystemMetrics(1); // SM_CYSCREEN
+            let list = &mut *(param as *mut Vec<super::Monitor>);
+            let mut info: MonitorInfoW = std::mem::zeroed();
+            info.cb_size = std::mem::size_of::<MonitorInfoW>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                let r = info.rc_monitor;
+                list.push(super::Monitor {
+                    index: list.len() as i64,
+                    name: from_wide(&info.device),
+                    x: r.left,
+                    y: r.top,
+                    width: r.right - r.left,
+                    height: r.bottom - r.top,
+                    primary: info.flags & 1 != 0, // MONITORINFOF_PRIMARY
+                });
+            }
+            1
+        }
+    }
+
+    pub fn monitors() -> Vec<super::Monitor> {
+        unsafe {
+            let mut list: Vec<super::Monitor> = Vec::new();
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                monitor_cb,
+                &mut list as *mut _ as isize,
+            );
+            if list.is_empty() {
+                // Fallback: primary screen metrics.
+                let width = GetSystemMetrics(0);
+                let height = GetSystemMetrics(1);
+                list.push(super::Monitor {
+                    index: 0,
+                    name: "primary".to_string(),
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                    primary: true,
+                });
+            }
+            list
+        }
+    }
+
+    pub fn screenshot_target(
+        target: super::CaptureTarget,
+    ) -> Result<(Vec<u8>, u32, u32, super::Monitor), String> {
+        let geometry = match target {
+            super::CaptureTarget::Primary => monitors()
+                .into_iter()
+                .find(|m| m.primary)
+                .or_else(|| monitors().into_iter().next())
+                .ok_or("no monitor found")?,
+            super::CaptureTarget::Monitor(index) => monitors()
+                .into_iter()
+                .find(|m| m.index == index)
+                .ok_or_else(|| format!("monitor {} not found", index))?,
+            super::CaptureTarget::All => unsafe {
+                // Virtual desktop bounding box (SM_*VIRTUALSCREEN).
+                super::Monitor {
+                    index: -1,
+                    name: "all".to_string(),
+                    x: GetSystemMetrics(76),
+                    y: GetSystemMetrics(77),
+                    width: GetSystemMetrics(78),
+                    height: GetSystemMetrics(79),
+                    primary: false,
+                }
+            },
+        };
+        let (bmp, w, h) = screenshot_region(geometry.x, geometry.y, geometry.width, geometry.height)?;
+        Ok((bmp, w, h, geometry))
+    }
+
+    /// Capture a virtual-desktop region as a downscaled 24bpp BMP.
+    fn screenshot_region(
+        src_x: i32,
+        src_y: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<(Vec<u8>, u32, u32), String> {
+        unsafe {
             if width <= 0 || height <= 0 {
                 return Err("screen size unavailable".into());
             }
@@ -985,7 +1341,8 @@ pub mod win {
             let mem_dc = CreateCompatibleDC(screen_dc);
             let bmp = CreateCompatibleBitmap(screen_dc, width, height);
             let old = SelectObject(mem_dc, bmp);
-            let ok = BitBlt(mem_dc, 0, 0, width, height, screen_dc, 0, 0, 0x00CC0020); // SRCCOPY
+            // CAPTUREBLT (0x40000000) so layered windows are included.
+            let ok = BitBlt(mem_dc, 0, 0, width, height, screen_dc, src_x, src_y, 0x00CC0020 | 0x40000000);
             if ok == 0 {
                 SelectObject(mem_dc, old);
                 DeleteObject(bmp);
@@ -1034,11 +1391,11 @@ pub mod win {
             bmp_bytes.extend_from_slice(&(image_size as u32).to_le_bytes());
             bmp_bytes.extend_from_slice(&[0u8; 16]);
             for y in 0..out_h {
-                let src_y = y * scale;
+                let row_src_y = y * scale;
                 let mut row = Vec::with_capacity(row_bytes as usize);
                 for x in 0..out_w {
-                    let src_x = x * scale;
-                    let idx = ((src_y * width + src_x) * 4) as usize;
+                    let col_src_x = x * scale;
+                    let idx = ((row_src_y * width + col_src_x) * 4) as usize;
                     row.extend_from_slice(&pixels[idx..idx + 3]); // B,G,R
                 }
                 while (row.len() as i32) < row_bytes {
@@ -1213,6 +1570,251 @@ pub mod win {
         }
     }
 
+
+    // ----- ConPTY terminal -----
+    /// Raw handle wrapper for pipe ends (Read/Write via ReadFile/WriteFile).
+    pub struct PipeHandle(pub *mut c_void);
+    // Handles are only used from the owning reader/writer thread.
+    unsafe impl Send for PipeHandle {}
+
+    impl std::io::Read for PipeHandle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let mut read: u32 = 0;
+            let ok = unsafe {
+                ReadFile(
+                    self.0,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    &mut read,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                // ERROR_BROKEN_PIPE (109) is EOF for our purposes.
+                if unsafe { GetLastError() } == 109 {
+                    return Ok(0);
+                }
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(read as usize)
+        }
+    }
+
+    impl std::io::Write for PipeHandle {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut written: u32 = 0;
+            let ok = unsafe {
+                WriteFile(
+                    self.0,
+                    buf.as_ptr(),
+                    buf.len() as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(written as usize)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for PipeHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+
+    pub struct ConPtyInner {
+        console: *mut c_void,
+        process: *mut c_void,
+        thread: *mut c_void,
+    }
+    unsafe impl Send for ConPtyInner {}
+
+    impl ConPtyInner {
+        pub fn exit_code(&self) -> Option<u32> {
+            let mut code: u32 = 0;
+            let ok = unsafe { GetExitCodeProcess(self.process, &mut code) };
+            if ok == 0 || code == 259 {
+                // STILL_ACTIVE
+                None
+            } else {
+                Some(code)
+            }
+        }
+        pub fn terminate(&mut self) {
+            unsafe {
+                if !self.process.is_null() {
+                    TerminateProcess(self.process, 1);
+                }
+                if !self.console.is_null() {
+                    ClosePseudoConsole(self.console);
+                    self.console = std::ptr::null_mut();
+                }
+            }
+        }
+    }
+
+    impl Drop for ConPtyInner {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.console.is_null() {
+                    ClosePseudoConsole(self.console);
+                }
+                if !self.thread.is_null() {
+                    CloseHandle(self.thread);
+                }
+                if !self.process.is_null() {
+                    CloseHandle(self.process);
+                }
+            }
+        }
+    }
+
+    /// Environment block for terminal children: inherited env minus relay
+    /// secrets/auto-approve, plus MUSEDESK=1 and legacy 2BDESK=1.
+    fn child_env_block() -> Vec<u16> {
+        let mut block: Vec<u16> = Vec::new();
+        for (key, value) in std::env::vars_os() {
+            let k = key.to_string_lossy().to_uppercase();
+            if matches!(
+                k.as_str(),
+                "MUSEDESK_RELAY_TOKEN" | "2BDESK_RELAY_TOKEN" | "MUSEDESK_AUTO_APPROVE"
+                    | "2BDESK_AUTO_APPROVE" | "MUSEDESK" | "2BDESK"
+            ) {
+                continue;
+            }
+            let entry = format!("{}={}", key.to_string_lossy(), value.to_string_lossy());
+            block.extend(entry.encode_utf16());
+            block.push(0);
+        }
+        for marker in ["MUSEDESK=1", "2BDESK=1"] {
+            block.extend(marker.encode_utf16());
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
+    pub fn spawn_conpty(
+        command_line: &str,
+        cwd: &std::path::Path,
+    ) -> Result<
+        (
+            ConPtyInner,
+            u32,
+            Box<dyn std::io::Write + Send>,
+            Box<dyn std::io::Read + Send>,
+        ),
+        String,
+    > {
+        unsafe {
+            let mut attrs = SecurityAttributes {
+                length: std::mem::size_of::<SecurityAttributes>() as u32,
+                descriptor: std::ptr::null_mut(),
+                inherit_handle: 0,
+            };
+            let (mut in_read, mut in_write) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let (mut out_read, mut out_write) = (std::ptr::null_mut(), std::ptr::null_mut());
+            if CreatePipe(&mut in_read, &mut in_write, &mut attrs, 0) == 0 {
+                return Err(format!("CreatePipe(input) failed: {}", GetLastError()));
+            }
+            if CreatePipe(&mut out_read, &mut out_write, &mut attrs, 0) == 0 {
+                let e = GetLastError();
+                CloseHandle(in_read);
+                CloseHandle(in_write);
+                return Err(format!("CreatePipe(output) failed: {}", e));
+            }
+            let size = Coord { x: 120, y: 30 };
+            let mut console: *mut c_void = std::ptr::null_mut();
+            let hr = CreatePseudoConsole(size, in_read, out_write, 0, &mut console);
+            // The pseudo-console owns its ends now.
+            CloseHandle(in_read);
+            CloseHandle(out_write);
+            if hr != 0 || console.is_null() {
+                CloseHandle(in_write);
+                CloseHandle(out_read);
+                return Err(format!("CreatePseudoConsole failed: {:#x}", hr as u32));
+            }
+            // Attribute list carrying the pseudoconsole handle.
+            let mut attr_size: usize = 0;
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut attr_size);
+            // usize backing store for pointer alignment.
+            let mut attr_buf = vec![0usize; attr_size.div_ceil(std::mem::size_of::<usize>())];
+            let attr_list = attr_buf.as_mut_ptr() as *mut c_void;
+            let cleanup = |console: *mut c_void, in_write: *mut c_void, out_read: *mut c_void| {
+                ClosePseudoConsole(console);
+                CloseHandle(in_write);
+                CloseHandle(out_read);
+            };
+            if InitializeProcThreadAttributeList(attr_list, 1, 0, &mut attr_size) == 0 {
+                let e = GetLastError();
+                cleanup(console, in_write, out_read);
+                return Err(format!("InitializeProcThreadAttributeList failed: {}", e));
+            }
+            // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
+            if UpdateProcThreadAttribute(
+                attr_list,
+                0,
+                0x0002_0016,
+                console,
+                std::mem::size_of::<*mut c_void>(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                let e = GetLastError();
+                DeleteProcThreadAttributeList(attr_list);
+                cleanup(console, in_write, out_read);
+                return Err(format!("UpdateProcThreadAttribute failed: {}", e));
+            }
+            let mut startup: StartupInfoExW = std::mem::zeroed();
+            startup.startup.cb = std::mem::size_of::<StartupInfoExW>() as u32;
+            startup.attribute_list = attr_list;
+            let mut info: ProcessInformation = std::mem::zeroed();
+            let mut cmdline = wide(command_line);
+            let cwd_w = wide(&cwd.to_string_lossy());
+            let mut env = child_env_block();
+            // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+            let flags = 0x0008_0000 | 0x0000_0400;
+            let ok = CreateProcessW(
+                std::ptr::null(),
+                cmdline.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                flags,
+                env.as_mut_ptr() as *mut c_void,
+                cwd_w.as_ptr(),
+                &mut startup,
+                &mut info,
+            );
+            DeleteProcThreadAttributeList(attr_list);
+            if ok == 0 {
+                let e = GetLastError();
+                cleanup(console, in_write, out_read);
+                return Err(format!("CreateProcessW(ConPTY) failed: {}", e));
+            }
+            Ok((
+                ConPtyInner {
+                    console,
+                    process: info.process,
+                    thread: info.thread,
+                },
+                info.process_id,
+                Box::new(PipeHandle(in_write)),
+                Box::new(PipeHandle(out_read)),
+            ))
+        }
+    }
+
     // ----- tray -----
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
     pub static TRAY_CALLBACKS: std::sync::Mutex<Option<TrayCallbacks>> =
@@ -1221,6 +1823,7 @@ pub mod win {
     pub struct TrayCallbacks {
         pub on_open_ui: Box<dyn Fn() + Send>,
         pub on_toggle_pause: Box<dyn Fn() + Send>,
+        pub on_toggle_popup: Box<dyn Fn() + Send>,
         pub on_quit: Box<dyn Fn() + Send>,
         pub is_paused: Box<dyn Fn() -> bool + Send>,
     }
@@ -1264,6 +1867,7 @@ pub mod win {
                                 1 => (cb.on_open_ui)(),
                                 2 => (cb.on_toggle_pause)(),
                                 3 => (cb.on_quit)(),
+                                4 => (cb.on_toggle_popup)(),
                                 _ => {}
                             }
                         }
@@ -1290,8 +1894,9 @@ pub mod win {
             .ok()
             .and_then(|g| g.as_ref().map(|cb| (cb.is_paused)()))
             .unwrap_or(false);
-        let items: [(usize, &str); 3] = [
+        let items: [(usize, &str); 4] = [
             (1, "باز کردن پنل Muse Desk"),
+            (4, "نمایش/پنهان کردن پنجره شناور"),
             (2, if paused { "فعال‌سازی دسترسی Muse" } else { "توقف اضطراری دسترسی" }),
             (3, "خروج"),
         ];
@@ -1347,7 +1952,7 @@ pub mod win {
             if let Ok(mut guard) = TRAY_CALLBACKS.lock() {
                 *guard = Some(callbacks);
             }
-            let class_name = wide("2BDeskTrayWindow");
+            let class_name = wide("MuseDeskTrayWindow");
             let mut cls: WndClassW = std::mem::zeroed();
             cls.wnd_proc = Some(tray_wnd_proc);
             cls.class_name = class_name.as_ptr();
@@ -1371,7 +1976,13 @@ pub mod win {
             let mut data = notify_data(hwnd);
             data.flags = 0x00000001 | 0x00000002 | 0x00000004; // MESSAGE|ICON|TIP
             data.callback_message = WM_TRAY;
-            data.icon = LoadIconW(std::ptr::null_mut(), 32512usize as *const u16); // IDI_APPLICATION
+            // Embedded Muse Desk icon (resource id 1); system fallback.
+            let embedded = LoadIconW(GetModuleHandleW(std::ptr::null()), 1usize as *const u16);
+            data.icon = if embedded.is_null() {
+                LoadIconW(std::ptr::null_mut(), 32512usize as *const u16)
+            } else {
+                embedded
+            };
             let tip: Vec<u16> = "Muse Desk — دسترسی Muse".encode_utf16().take(127).collect();
             data.tip[..tip.len()].copy_from_slice(&tip);
             if Shell_NotifyIconW(0, &mut data) == 0 {
@@ -1403,15 +2014,46 @@ pub mod win {
     }
 
     /// Returns true if another instance already holds the mutex.
+    /// Both the new MuseDesk mutex and the legacy 2BDesk mutex are
+    /// checked (and held for the process lifetime) so an old v0.1
+    /// instance and a new one never run side by side during upgrade.
     pub fn single_instance_already_running() -> bool {
         unsafe {
-            let name = wide("Local\\2BDeskSingleInstance");
-            let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
-            if handle.is_null() {
-                return false;
+            let mut already = false;
+            for name in ["Local\\2BDeskSingleInstance", "Local\\MuseDeskSingleInstance"] {
+                let name_w = wide(name);
+                let handle = CreateMutexW(std::ptr::null_mut(), 0, name_w.as_ptr());
+                if !handle.is_null() && GetLastError() == 183 {
+                    // ERROR_ALREADY_EXISTS
+                    already = true;
+                }
+                // Handles intentionally leaked: held until process exit.
             }
-            // ERROR_ALREADY_EXISTS = 183
-            GetLastError() == 183
+            already
         }
+    }
+}
+
+#[cfg(test)]
+mod panel_open_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn prefers_first_existing_panel_app() {
+        let cands = vec![
+            PathBuf::from("C:/install/MuseDeskPanel.exe"),
+            PathBuf::from("C:/local/MuseDesk/MuseDeskPanel.exe"),
+        ];
+        assert_eq!(
+            choose_panel_app(&cands, |_| true),
+            Some(cands[0].clone())
+        );
+        assert_eq!(
+            choose_panel_app(&cands, |p| p == cands[1].as_path()),
+            Some(cands[1].clone())
+        );
+        assert_eq!(choose_panel_app(&cands, |_| false), None);
+        assert_eq!(choose_panel_app(&[], |_| true), None);
     }
 }

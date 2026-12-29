@@ -5,7 +5,7 @@
 use crate::crypto::*;
 use crate::json::Value;
 use crate::platform;
-use crate::state::{now_ms, Shared, TerminalSession, Tier};
+use crate::state::{now_ms, ApprovalOutcome, Shared, TerminalSession, Tier};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,15 +31,17 @@ fn classify(method: &str) -> Option<Class> {
         | "ports.list" | "project.list" => Class::Observe,
         "app.open" | "url.open" | "notify.send" | "clipboard.write" | "project.open"
         | "window.focus" | "terminal.write" | "terminal.kill" | "terminal.list"
-        | "terminal.poll" | "file.list" | "file.read" | "file.hash" | "audit.tail" => {
+        | "terminal.poll" | "file.list" | "file.read" | "file.hash" | "file.sha256"
+        | "file.read_chunk" | "screen.monitors" | "update.check" | "audit.tail" => {
             Class::Act
         }
         // file.open and project.task can both lead to code execution
         // (shortcuts/handlers, build scripts), so they always confirm.
         "shell.exec" | "terminal.create" | "process.kill" | "file.write" | "file.delete"
-        | "file.mkdir" | "file.open" | "project.task" | "clipboard.read"
-        | "screen.capture" | "input.click" | "input.move" | "input.type" | "input.key"
-        | "input.scroll" | "system.power" => Class::Confirm,
+        | "file.write_chunk" | "file.mkdir" | "file.open" | "project.task"
+        | "clipboard.read" | "screen.capture" | "input.click" | "input.move"
+        | "input.type" | "input.key" | "input.scroll" | "system.power"
+        | "update.apply" => Class::Confirm,
         _ => return None,
     })
 }
@@ -102,14 +104,21 @@ fn summary(method: &str, params: &Value) -> String {
         "file.open" => format!("باز کردن فایل با برنامه پیش‌فرض ویندوز: {}", s("path")),
         "project.task" => format!("اجرای تسک پروژه «{}» / «{}»", s("name"), s("task")),
         "clipboard.read" => "خواندن محتوای کلیپ‌بورد".to_string(),
-        "screen.capture" => "گرفتن اسکرین‌شات از صفحه".to_string(),
+        "screen.capture" => {
+            let monitor = match params.get("monitor") {
+                Some(Value::Str(m)) if m == "all" => "همه مانیتورها".to_string(),
+                Some(Value::Num(n)) => format!("مانیتور {}", *n as i64),
+                _ => "مانیتور اصلی".to_string(),
+            };
+            format!("گرفتن اسکرین‌شات از صفحه ({})", monitor)
+        }
         "input.click" => format!(
-            "کلیک موس در ({}, {})",
+            "کلیک موس در ({}, {}) (مختصات دسکتاپ مجازی)",
             params.get("x").and_then(|v| v.as_i64()).unwrap_or(0),
             params.get("y").and_then(|v| v.as_i64()).unwrap_or(0)
         ),
         "input.move" => format!(
-            "حرکت موس به ({}, {})",
+            "حرکت موس به ({}, {}) (مختصات دسکتاپ مجازی)",
             params.get("x").and_then(|v| v.as_i64()).unwrap_or(0),
             params.get("y").and_then(|v| v.as_i64()).unwrap_or(0)
         ),
@@ -117,6 +126,30 @@ fn summary(method: &str, params: &Value) -> String {
         "input.key" => format!("فشردن کلید: {}", s("key")),
         "input.scroll" => "اسکرول موس".to_string(),
         "system.power" => format!("اقدام سیستمی: {}", s("action")),
+        "file.write_chunk" => {
+            let size = params
+                .get("data_b64")
+                .and_then(|v| v.as_str())
+                .map(|b| b.len() * 3 / 4)
+                .unwrap_or(0);
+            format!(
+                "نوشتن تکه‌ای فایل: {} (offset {}، حدود {} بایت{})",
+                s("path"),
+                params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0),
+                size,
+                if params.get("truncate").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    "، با بریدن فایل در این offset"
+                } else {
+                    ""
+                }
+            )
+        }
+        "file.read_chunk" => format!("خواندن تکه‌ای فایل: {}", s("path")),
+        "screen.monitors" => "فهرست مانیتورها".to_string(),
+        "update.check" => "بررسی نسخه تازه Muse Desk در گیت‌هاب".to_string(),
+        "update.apply" => {
+            "دانلود، تأیید هش و نصب نسخه تازه Muse Desk از گیت‌هاب و ری‌استارت آن".to_string()
+        }
         _ => method.to_string(),
     }
 }
@@ -151,6 +184,9 @@ fn approval_summary(shared: &Arc<Shared>, fingerprint: &str, method: &str, param
 }
 
 pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Value) -> CmdResult {
+    // Trust expiry is enforced whenever a command/status is computed:
+    // an ended window drops Trusted clients to the fallback tier first.
+    shared.enforce_trust_expiry();
     let class = classify(method).ok_or_else(|| err("unknown_method", format!("متد ناشناخته: {}", method)))?;
     let (tier, paused, trust_active) = {
         let st = shared.inner.lock().unwrap();
@@ -186,10 +222,75 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
                 ));
             }
             let auto = trust_active && tier == Tier::Trusted;
-            if !auto {
+            // Chunked upload: one approval covers the whole file. If a
+            // previous write_chunk to the same path was approved within
+            // 10 minutes, skip per-chunk confirmation (audited below).
+            let chunk_window = if method == "file.write_chunk" && !auto {
+                let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                let now = now_ms();
+                let mut st = shared.inner.lock().unwrap();
+                st.write_windows.retain(|(_, _, exp)| *exp > now);
+                st.write_windows
+                    .iter()
+                    .any(|(fp, p, _)| fp == fingerprint && p == path)
+            } else {
+                false
+            };
+            if chunk_window {
+                shared.audit(method, "chunk-window", &summary(method, params));
+            }
+            if !auto && !chunk_window {
                 let text = approval_summary(shared, fingerprint, method, params);
-                if !shared.request_approval(method, &text, Some(fingerprint)) {
-                    return Err(err("denied_by_user", "کاربر این درخواست را رد کرد یا مهلت تأیید تمام شد"));
+                // Risk assessment over params; project.task gets its
+                // real command injected so shell patterns are scored.
+                let mut risk_params = params.clone();
+                if method == "project.task" {
+                    let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let task = params.get("task").and_then(|v| v.as_str()).unwrap_or("");
+                    let command = {
+                        let st = shared.inner.lock().unwrap();
+                        st.projects
+                            .iter()
+                            .find(|p| p.name == name)
+                            .and_then(|p| {
+                                p.tasks.iter().find(|(k, _)| k == task).map(|(_, v)| v.clone())
+                            })
+                    };
+                    if let Some(command) = command {
+                        risk_params.set("_command", Value::from(command));
+                    }
+                }
+                let risk = crate::risk::assess(method, &risk_params);
+                match shared.request_approval(method, &text, Some(fingerprint), &risk) {
+                    ApprovalOutcome::Approved => {
+                        if method == "file.write_chunk" {
+                            let path = params
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let mut st = shared.inner.lock().unwrap();
+                            st.write_windows
+                                .retain(|(fp, p, _)| !(fp == fingerprint && *p == path));
+                            st.write_windows.push((
+                                fingerprint.to_string(),
+                                path,
+                                now_ms() + 10 * 60 * 1000,
+                            ));
+                        }
+                    }
+                    ApprovalOutcome::Denied => {
+                        return Err(err(
+                            "denied_by_user",
+                            "کاربر این درخواست را رد کرد یا مهلت تأیید تمام شد",
+                        ));
+                    }
+                    ApprovalOutcome::Correction(feedback) => {
+                        return Err(err(
+                            "correction_requested",
+                            format!("کاربر درخواست اصلاح کرد: {}", feedback),
+                        ));
+                    }
                 }
             } else {
                 shared.audit(method, "trusted-auto", &summary(method, params));
@@ -266,6 +367,13 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
                 ("pending_approvals", Value::from(st.pending.len() as u64)),
                 ("terminals", Value::from(st.terminals.len() as u64)),
                 ("trust_until", Value::from(st.trust_until)),
+                (
+                    "trust_remaining_s",
+                    Value::from(st.trust_until.saturating_sub(now_ms()) / 1000),
+                ),
+                ("trust_fallback", Value::from(st.trust_fallback.as_str())),
+                ("language", Value::from(st.language.clone())),
+                ("relay_preset", Value::from(st.relay_preset.clone())),
                 (
                     "roots",
                     Value::Arr(st.roots.iter().map(|r| Value::from(r.clone())).collect()),
@@ -365,13 +473,32 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
             platform::clipboard_write(text).map_err(|e| err("unsupported", e))?;
             Ok(Value::obj(vec![("written", Value::from(text.len() as u64))]))
         }
+        "screen.monitors" => Ok(Value::obj(vec![(
+            "monitors",
+            Value::Arr(platform::monitors().iter().map(|m| m.to_json()).collect()),
+        )])),
         "screen.capture" => {
-            let (bmp, w, h) = platform::screenshot().map_err(|e| err("capture_failed", e))?;
+            let target = match params.get("monitor") {
+                None | Some(Value::Null) => platform::CaptureTarget::Primary,
+                Some(Value::Str(m)) if m == "all" => platform::CaptureTarget::All,
+                Some(Value::Str(m)) if m == "primary" => platform::CaptureTarget::Primary,
+                Some(Value::Num(n)) => platform::CaptureTarget::Monitor(*n as i64),
+                _ => {
+                    return Err(err(
+                        "bad_params",
+                        "monitor باید شماره مانیتور، \"all\" یا خالی (اصلی) باشد",
+                    ))
+                }
+            };
+            let (bmp, w, h, geometry) =
+                platform::screenshot_target(target).map_err(|e| err("capture_failed", e))?;
             Ok(Value::obj(vec![
                 ("format", Value::from("bmp")),
                 ("width", Value::from(w as u64)),
                 ("height", Value::from(h as u64)),
                 ("data_b64", Value::from(b64_encode(&bmp))),
+                ("monitor", geometry.to_json()),
+                ("monitor_index", Value::from(geometry.index)),
             ]))
         }
         "input.move" | "input.click" | "input.type" | "input.key" | "input.scroll"
@@ -438,6 +565,7 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
                         ("shell", Value::from(t.shell.clone())),
                         ("cwd", Value::from(t.cwd.clone())),
                         ("started_at", Value::from(t.started_at)),
+                        ("pty", Value::from(t.pty)),
                     ])
                 })
                 .collect();
@@ -459,14 +587,19 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
             std::fs::create_dir_all(&path).map_err(|e| err("mkdir_failed", e.to_string()))?;
             Ok(Value::obj(vec![("created", Value::from(path.to_string_lossy().to_string()))]))
         }
-        "file.hash" => {
+        "file.hash" | "file.sha256" => {
             let path = resolve_path(shared, param_str(params, "path")?, true)?;
-            let data = read_capped(&path, 64 * 1024 * 1024)?;
+            let (hash, size) = hash_file_streaming(&path)?;
             Ok(Value::obj(vec![
-                ("sha256", Value::from(sha256_hex(&data))),
-                ("size", Value::from(data.len() as u64)),
+                ("path", Value::from(path.to_string_lossy().to_string())),
+                ("sha256", Value::from(hash)),
+                ("size", Value::from(size)),
             ]))
         }
+        "file.read_chunk" => file_read_chunk(shared, params),
+        "file.write_chunk" => file_write_chunk(shared, params),
+        "update.check" => crate::update::update_check(),
+        "update.apply" => crate::update::update_apply(shared, params),
         "project.list" => {
             let st = shared.inner.lock().unwrap();
             let list: Vec<Value> = st
@@ -646,14 +779,23 @@ fn shell_exec(shared: &Arc<Shared>, params: &Value) -> CmdResult {
     run_shell(command, shell, &cwd, timeout)
 }
 
+/// Child-process environment: MuseDesk marker (plus legacy 2BDESK for
+/// scripts that check it), relay secrets and auto-approve removed.
+fn apply_child_env(cmd: &mut std::process::Command) {
+    cmd.env("MUSEDESK", "1")
+        .env("2BDESK", "1")
+        .env_remove("MUSEDESK_RELAY_TOKEN")
+        .env_remove("2BDESK_RELAY_TOKEN")
+        .env_remove("MUSEDESK_AUTO_APPROVE")
+        .env_remove("2BDESK_AUTO_APPROVE");
+}
+
 pub fn run_shell(command: &str, shell: &str, cwd: &Path, timeout_ms: u64) -> CmdResult {
     let timeout_ms = timeout_ms.clamp(100, 600_000);
     let mut cmd = shell_command(shell, command);
-    cmd.current_dir(cwd)
-        .env("2BDESK", "1")
-        .env_remove("2BDESK_RELAY_TOKEN")
-        .env_remove("2BDESK_AUTO_APPROVE")
-        .stdin(std::process::Stdio::null())
+    cmd.current_dir(cwd);
+    apply_child_env(&mut cmd);
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     #[cfg(windows)]
@@ -729,45 +871,91 @@ fn terminal_create(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> C
             PathBuf::from(st.roots.first().cloned().unwrap_or_else(|| ".".into()))
         }
     };
-    // Interactive shell without a command: keep stdin open.
-    let mut cmd = match shell {
-        "cmd" => {
-            let mut c = std::process::Command::new("cmd.exe");
-            c.arg("/Q");
-            c
-        }
-        "powershell" | "pwsh" => {
-            let exe = if shell == "pwsh" { "pwsh.exe" } else { "powershell.exe" };
-            let mut c = std::process::Command::new(exe);
-            c.args(["-NoProfile", "-NoLogo"]);
-            c
-        }
-        _ => std::process::Command::new("sh"),
-    };
     if !cwd.is_dir() {
         return Err(err("bad_params", "cwd باید یک پوشه باشد"));
     }
-    cmd.current_dir(&cwd)
-        .env("2BDESK", "1")
-        .env_remove("2BDESK_RELAY_TOKEN")
-        .env_remove("2BDESK_AUTO_APPROVE")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+    // Interactive shell command line (also used for ConPTY).
+    let (program, args): (&str, &[&str]) = match shell {
+        "cmd" => ("cmd.exe", &["/Q"]),
+        "powershell" => ("powershell.exe", &["-NoProfile", "-NoLogo"]),
+        "pwsh" => ("pwsh.exe", &["-NoProfile", "-NoLogo"]),
+        _ => ("sh", &[]),
+    };
+
+    // Prefer a real ConPTY on Windows (proper line editing, colors,
+    // Ctrl+C); fall back to plain pipes when unavailable. The caller
+    // can opt out with {"pty": false}.
+    let want_pty = params.get("pty").and_then(|v| v.as_bool()).unwrap_or(true);
+    let mut pty_session: Option<(
+        crate::platform::ConPty,
+        u32,
+        Box<dyn Write + Send>,
+        Vec<Box<dyn Read + Send>>,
+    )> = None;
+    if want_pty {
+        let command_line = if args.is_empty() {
+            program.to_string()
+        } else {
+            format!("{} {}", program, args.join(" "))
+        };
+        match platform::spawn_conpty(&command_line, &cwd) {
+            Ok((conpty, pid, stdin, stdout)) => {
+                pty_session = Some((conpty, pid, stdin, vec![stdout]));
+            }
+            Err(e) => {
+                shared.audit("terminal.create", "conpty-fallback", &e);
+            }
+        }
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    let mut child = cmd.spawn().map_err(|e| err("spawn_failed", e.to_string()))?;
-    let stdin = child.stdin.take();
-    let stdout_pipe = child.stdout.take().unwrap();
-    let stderr_pipe = child.stderr.take().unwrap();
+
+    let (pid, pty, child, conpty, stdin, pipes): (
+        u32,
+        bool,
+        Option<std::process::Child>,
+        Option<crate::platform::ConPty>,
+        Option<Box<dyn Write + Send>>,
+        Vec<Box<dyn Read + Send>>,
+    ) = if let Some((conpty, pid, stdin, pipes)) = pty_session {
+        (pid, true, None, Some(conpty), Some(stdin), pipes)
+    } else {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        cmd.current_dir(&cwd);
+        apply_child_env(&mut cmd);
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd.spawn().map_err(|e| err("spawn_failed", e.to_string()))?;
+        let pid = child.id();
+        let stdin: Option<Box<dyn Write + Send>> = child
+            .stdin
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Write + Send>);
+        let stdout_pipe = child.stdout.take().unwrap();
+        let stderr_pipe = child.stderr.take().unwrap();
+        (
+            pid,
+            false,
+            Some(child),
+            None,
+            stdin,
+            vec![
+                Box::new(stdout_pipe) as Box<dyn Read + Send>,
+                Box::new(stderr_pipe),
+            ],
+        )
+    };
+
     let id = hex_encode(&random_vec(6));
     let session = Arc::new(TerminalSession {
         id: id.clone(),
@@ -775,12 +963,15 @@ fn terminal_create(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> C
         shell: shell.to_string(),
         cwd: cwd.to_string_lossy().to_string(),
         expires_at: now_ms() + 4 * 60 * 60 * 1000,
+        pid,
+        pty,
         child: std::sync::Mutex::new(child),
+        conpty: std::sync::Mutex::new(conpty),
         stdin: std::sync::Mutex::new(stdin),
         buffer: std::sync::Mutex::new((0, Vec::new())),
         started_at: now_ms(),
     });
-    for mut pipe in [Box::new(stdout_pipe) as Box<dyn Read + Send>, Box::new(stderr_pipe)] {
+    for mut pipe in pipes {
         let session_clone = session.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
@@ -808,6 +999,8 @@ fn terminal_create(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> C
         ("id", Value::from(id)),
         ("shell", Value::from(shell)),
         ("cwd", Value::from(cwd.to_string_lossy().to_string())),
+        ("pty", Value::from(pty)),
+        ("pid", Value::from(pid as u64)),
     ]))
 }
 
@@ -833,10 +1026,7 @@ fn get_terminal(
             st.terminals.remove(id)
         };
         if let Some(session) = removed {
-            if let Ok(mut child) = session.child.lock() {
-                platform::kill_process_tree(child.id());
-                let _ = child.kill();
-            }
+            session.shutdown();
         }
         return Err(err("expired", "نشست ترمینال منقضی شده است؛ ترمینال تازه باز کنید"));
     }
@@ -880,18 +1070,14 @@ fn terminal_poll(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> Cmd
             base + (start + capped.len()) as u64,
         )
     };
-    let (running, exit_code) = {
-        let mut child = session.child.lock().unwrap();
-        match child.try_wait() {
-            Ok(Some(status)) => (false, status.code().map(|c| Value::from(c as i64)).unwrap_or(Value::Null)),
-            _ => (true, Value::Null),
-        }
-    };
+    let (running, code) = session.status();
+    let exit_code = code.map(Value::from).unwrap_or(Value::Null);
     Ok(Value::obj(vec![
         ("data", Value::from(data)),
         ("next_offset", Value::from(next_offset)),
         ("running", Value::from(running)),
         ("exit_code", exit_code),
+        ("pty", Value::from(session.pty)),
     ]))
 }
 
@@ -902,14 +1088,7 @@ fn terminal_kill(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> Cmd
         let mut st = shared.inner.lock().unwrap();
         st.terminals.remove(&id);
     }
-    {
-        let mut stdin_guard = session.stdin.lock().unwrap();
-        *stdin_guard = None;
-    }
-    let mut child = session.child.lock().unwrap();
-    platform::kill_process_tree(child.id());
-    let _ = child.kill();
-    let _ = child.wait();
+    session.shutdown();
     Ok(Value::obj(vec![("killed", Value::from(id))]))
 }
 
@@ -1147,6 +1326,146 @@ fn file_write(shared: &Arc<Shared>, params: &Value) -> CmdResult {
     ]))
 }
 
+// ---------- chunked file transfer + streaming hash ----------
+pub const MAX_CHUNK_BYTES: u64 = 512 * 1024;
+
+/// Pure read-chunk bounds: (start, end, next_offset, eof) for a file of
+/// `size`, reading at most MAX_CHUNK_BYTES from `offset`.
+pub fn chunk_bounds(size: u64, offset: u64, length: u64) -> (u64, u64, u64, bool) {
+    let length = length.min(MAX_CHUNK_BYTES);
+    if offset >= size {
+        return (size, size, size, true);
+    }
+    let end = offset.saturating_add(length).min(size);
+    (offset, end, end, end >= size)
+}
+
+/// Pure write-offset validation: writing past EOF (creating a sparse
+/// hole) is refused; appending exactly at EOF is fine.
+pub fn validate_write_offset(size: u64, offset: u64) -> Result<(), String> {
+    if offset > size {
+        Err(format!(
+            "offset {} beyond end of file (size {})",
+            offset, size
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn file_read_chunk(shared: &Arc<Shared>, params: &Value) -> CmdResult {
+    use std::io::{Seek, SeekFrom};
+    let path = resolve_path(shared, param_str(params, "path")?, true)?;
+    if path.is_dir() {
+        return Err(err("bad_params", "مسیر یک پوشه است؛ از file.list استفاده کنید"));
+    }
+    let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+    let length = params
+        .get("length")
+        .and_then(|v| v.as_u64())
+        .filter(|l| *l > 0)
+        .unwrap_or(MAX_CHUNK_BYTES);
+    let size = std::fs::metadata(&path)
+        .map_err(|e| err("read_failed", e.to_string()))?
+        .len();
+    let (start, end, next_offset, eof) = chunk_bounds(size, offset, length);
+    let mut data = vec![0u8; (end - start) as usize];
+    if !data.is_empty() {
+        let mut file = std::fs::File::open(&path).map_err(|e| err("read_failed", e.to_string()))?;
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| err("read_failed", e.to_string()))?;
+        file.read_exact(&mut data)
+            .map_err(|e| err("read_failed", e.to_string()))?;
+    }
+    Ok(Value::obj(vec![
+        ("path", Value::from(path.to_string_lossy().to_string())),
+        ("offset", Value::from(offset)),
+        ("next_offset", Value::from(next_offset)),
+        ("eof", Value::from(eof)),
+        ("size", Value::from(size)),
+        ("data_b64", Value::from(b64_encode(&data))),
+    ]))
+}
+
+fn file_write_chunk(shared: &Arc<Shared>, params: &Value) -> CmdResult {
+    use std::io::{Seek, SeekFrom};
+    let path = resolve_path(shared, param_str(params, "path")?, false)?;
+    let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
+    let data_b64 = param_str(params, "data_b64")?;
+    // Reject oversized payloads before decoding (base64 inflates ~4/3).
+    if data_b64.len() as u64 > (MAX_CHUNK_BYTES / 3 + 2) * 4 {
+        return Err(err("too_large", "سقف هر تکه ۵۱۲ کیلوبایت است"));
+    }
+    let data = b64_decode(data_b64).ok_or_else(|| err("bad_params", "data_b64 نامعتبر است"))?;
+    if data.len() as u64 > MAX_CHUNK_BYTES {
+        return Err(err("too_large", "سقف هر تکه ۵۱۲ کیلوبایت است"));
+    }
+    let truncate = params.get("truncate").and_then(|v| v.as_bool()).unwrap_or(false);
+    if path.is_dir() {
+        return Err(err("bad_params", "مسیر یک پوشه است"));
+    }
+    let path = if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| err("write_failed", e.to_string()))?;
+        // Re-validate after creating parents (symlink race guard).
+        resolve_path(shared, &path.to_string_lossy(), false)?
+    } else {
+        path
+    };
+    let size_before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    validate_write_offset(size_before, offset).map_err(|e| err("bad_params", e))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .open(&path)
+        .map_err(|e| err("write_failed", e.to_string()))?;
+    if truncate {
+        // Truncate at the write offset first (fresh upload at 0, or
+        // final chunk trimming a longer old file).
+        file.set_len(offset)
+            .map_err(|e| err("write_failed", e.to_string()))?;
+    }
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| err("write_failed", e.to_string()))?;
+    file.write_all(&data)
+        .map_err(|e| err("write_failed", e.to_string()))?;
+    file.sync_all().ok();
+    let size = file
+        .metadata()
+        .map(|m| m.len())
+        .unwrap_or(offset + data.len() as u64);
+    Ok(Value::obj(vec![
+        ("path", Value::from(path.to_string_lossy().to_string())),
+        ("offset", Value::from(offset)),
+        ("written", Value::from(data.len() as u64)),
+        ("next_offset", Value::from(offset + data.len() as u64)),
+        ("size", Value::from(size)),
+    ]))
+}
+
+/// Streaming SHA-256 (64 KiB blocks): works for arbitrarily large files
+/// without loading them into memory.
+fn hash_file_streaming(path: &Path) -> Result<(String, u64), (String, String)> {
+    let meta = std::fs::metadata(path).map_err(|e| err("read_failed", e.to_string()))?;
+    if !meta.is_file() {
+        return Err(err("bad_params", "مسیر یک فایل معمولی نیست"));
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| err("read_failed", e.to_string()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut size: u64 = 0;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| err("read_failed", e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        size += n as u64;
+    }
+    Ok((hex_encode(&hasher.finalize()), size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1154,11 +1473,17 @@ mod tests {
     #[test]
     fn classification_is_fail_closed() {
         // File contents / audit / terminal output are not Observe.
-        for method in ["file.read", "file.list", "file.hash", "audit.tail", "terminal.poll"] {
+        for method in [
+            "file.read", "file.list", "file.hash", "file.sha256", "file.read_chunk",
+            "screen.monitors", "update.check", "audit.tail", "terminal.poll",
+        ] {
             assert_eq!(classify(method), Some(Class::Act), "{}", method);
         }
         // Code-execution-adjacent actions always confirm.
-        for method in ["file.open", "project.task", "shell.exec", "terminal.create"] {
+        for method in [
+            "file.open", "project.task", "shell.exec", "terminal.create",
+            "file.write_chunk", "update.apply",
+        ] {
             assert_eq!(classify(method), Some(Class::Confirm), "{}", method);
         }
         assert_eq!(classify("nope"), None);
@@ -1181,4 +1506,30 @@ mod tests {
         let text = summary("shell.exec", &params);
         assert!(text.contains("TAIL-MARKER"), "approval summary truncated the command");
     }
+    #[test]
+    fn chunk_bounds_logic() {
+        // Normal middle chunk.
+        assert_eq!(chunk_bounds(1000, 0, 400), (0, 400, 400, false));
+        assert_eq!(chunk_bounds(1000, 400, 400), (400, 800, 800, false));
+        // Final partial chunk hits EOF.
+        assert_eq!(chunk_bounds(1000, 800, 400), (800, 1000, 1000, true));
+        // Offset at/past EOF: empty, eof.
+        assert_eq!(chunk_bounds(1000, 1000, 400), (1000, 1000, 1000, true));
+        assert_eq!(chunk_bounds(1000, 5000, 400), (1000, 1000, 1000, true));
+        // Length is capped at 512 KiB.
+        let (start, end, next, eof) = chunk_bounds(10_000_000, 0, 10_000_000);
+        assert_eq!((start, end, next, eof), (0, MAX_CHUNK_BYTES, MAX_CHUNK_BYTES, false));
+        // Empty file.
+        assert_eq!(chunk_bounds(0, 0, 100), (0, 0, 0, true));
+    }
+
+    #[test]
+    fn write_offset_validation() {
+        assert!(validate_write_offset(100, 0).is_ok());
+        assert!(validate_write_offset(100, 100).is_ok()); // append at EOF
+        assert!(validate_write_offset(100, 101).is_err()); // sparse hole
+        assert!(validate_write_offset(0, 0).is_ok());
+        assert!(validate_write_offset(0, 1).is_err());
+    }
+
 }

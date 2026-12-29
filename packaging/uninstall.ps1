@@ -3,13 +3,20 @@
     Uninstall Muse Desk.
 
 .DESCRIPTION
-    Closes the running app, removes the Desktop and Start Menu shortcuts
-    and the autostart entry, and deletes the install folder
-    (%LOCALAPPDATA%\2BDesk).
+    Closes the running app, removes the Desktop and Start Menu
+    shortcuts and the autostart entry, and deletes the install folder
+    (%LOCALAPPDATA%\MuseDesk). Leftovers from a pre-0.2.0 install
+    (%LOCALAPPDATA%\2BDesk, "2B Desk" shortcuts, the 2BDesk autostart
+    entry) are removed as well.
 
     User data (configuration, pairing keys, audit log) in
-    %APPDATA%\2BDesk is asked about separately; the default is to keep
-    it so pairing and settings survive a reinstall.
+    %APPDATA%\MuseDesk (and the old %APPDATA%\2BDesk backup) is asked
+    about separately; the default is to keep it so pairing and
+    settings survive a reinstall.
+
+    The shared folders %USERPROFILE%\MuseDeskFiles and
+    %USERPROFILE%\2BDeskFiles are never deleted: they may contain
+    your own files.
 
     - No administrator rights required.
     - Parts that are already gone are skipped without error.
@@ -35,11 +42,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$AppName      = 'Muse Desk'
-$InstallDir   = Join-Path $env:LOCALAPPDATA '2BDesk'
-$DataDir      = Join-Path $env:APPDATA '2BDesk'
-$RunKeyPath   = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$RunValueName = '2BDesk'
+$AppName         = 'Muse Desk'
+$InstallDir      = Join-Path $env:LOCALAPPDATA 'MuseDesk'
+$DataDir         = Join-Path $env:APPDATA 'MuseDesk'
+$OldInstallDir   = Join-Path $env:LOCALAPPDATA '2BDesk'
+$OldDataDir      = Join-Path $env:APPDATA '2BDesk'
+$RunKeyPath      = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$RunValueNames   = @('MuseDesk', '2BDesk')
 
 function Write-Step {
     param([string]$Message)
@@ -83,7 +92,8 @@ try {
     }
 
     $scriptDir = $PSScriptRoot
-    if ($scriptDir -and ($scriptDir.TrimEnd('\') -ieq $InstallDir.TrimEnd('\'))) {
+    if ($scriptDir -and (($scriptDir.TrimEnd('\') -ieq $InstallDir.TrimEnd('\')) -or
+                         ($scriptDir.TrimEnd('\') -ieq $OldInstallDir.TrimEnd('\')))) {
         Write-Warning 'This script is running from inside the install folder and will be deleted along with it.'
     }
 
@@ -95,10 +105,16 @@ try {
         }
     }
 
-    # --- Close the app ---------------------------------------------------
-    $installedExe = Join-Path $InstallDir '2BDesk.exe'
-    $processes = Get-Process -Name '2BDesk' -ErrorAction SilentlyContinue |
-        Where-Object { try { $_.Path -eq $installedExe } catch { $false } }
+    # --- Close the app (new or old install, exact path match) -----------
+    $exePaths = @(
+        (Join-Path $InstallDir 'MuseDesk.exe'),
+        (Join-Path $OldInstallDir '2BDesk.exe')
+    )
+    $processes = @()
+    foreach ($procName in @('MuseDesk', '2BDesk')) {
+        $processes += Get-Process -Name $procName -ErrorAction SilentlyContinue |
+            Where-Object { try { $exePaths -contains $_.Path } catch { $false } }
+    }
     if ($processes) {
         Write-Step 'Closing the running app...'
         foreach ($proc in $processes) {
@@ -121,28 +137,31 @@ try {
         Write-Ok 'The app was not running.'
     }
 
-    # --- Shortcuts -------------------------------------------------------
+    # --- Shortcuts (current and pre-0.2.0 names) -------------------------
     Write-Step 'Removing shortcuts...'
-    $shortcutPaths = @(
-        (Join-Path ([Environment]::GetFolderPath('Desktop')) "$AppName.lnk"),
-        (Join-Path ([Environment]::GetFolderPath('Programs')) "$AppName.lnk")
-    )
-    foreach ($shortcutPath in $shortcutPaths) {
-        Remove-PathSafe -Path $shortcutPath -Label 'Shortcut'
+    foreach ($shortcutName in @("$AppName.lnk", '2B Desk.lnk')) {
+        foreach ($folder in @('Desktop', 'Programs')) {
+            $shortcutPath = Join-Path ([Environment]::GetFolderPath($folder)) $shortcutName
+            Remove-PathSafe -Path $shortcutPath -Label 'Shortcut'
+        }
     }
 
-    # --- Autostart -------------------------------------------------------
-    Write-Step 'Removing autostart entry...'
-    $existing = Get-ItemProperty -Path $RunKeyPath -Name $RunValueName -ErrorAction SilentlyContinue
-    if ($existing) {
-        Remove-ItemProperty -Path $RunKeyPath -Name $RunValueName -ErrorAction Stop
-        Write-Ok "Removed $RunValueName from HKCU Run."
-    }
-    else {
-        Write-Ok 'No autostart entry was registered; skipped.'
+    # --- Autostart (current and pre-0.2.0 entries) -----------------------
+    Write-Step 'Removing autostart entries...'
+    foreach ($valueName in $RunValueNames) {
+        $existing = Get-ItemProperty -Path $RunKeyPath -Name $valueName -ErrorAction SilentlyContinue
+        if ($existing) {
+            Remove-ItemProperty -Path $RunKeyPath -Name $valueName -ErrorAction Stop
+            Write-Ok "Removed $valueName from HKCU Run."
+        }
+        else {
+            Write-Ok "No $valueName autostart entry was registered; skipped."
+        }
     }
 
-    # --- User data -------------------------------------------------------
+    # --- User data --------------------------------------------------------
+    $dataDirs = @($DataDir, $OldDataDir) |
+        Where-Object { Test-Path -LiteralPath $_ }
     $wantRemoveData = $null
     if ($RemoveData) {
         $wantRemoveData = $true
@@ -150,10 +169,10 @@ try {
     elseif ($KeepData) {
         $wantRemoveData = $false
     }
-    elseif (Test-Path -LiteralPath $DataDir) {
+    elseif ($dataDirs) {
         Write-Host ''
-        Write-Host 'User data is stored in this folder:'
-        Write-Host "  $DataDir"
+        Write-Host 'User data is stored in:'
+        foreach ($dir in $dataDirs) { Write-Host "  $dir" }
         Write-Host 'It contains the configuration, pairing information and audit log.'
         Write-Host 'If you keep it, your settings and pairing survive a reinstall.'
         $answer = Read-Host 'Delete the user data too? [y/N] (default: keep the data)'
@@ -163,23 +182,33 @@ try {
         $wantRemoveData = $false
     }
 
-    # --- Install folder --------------------------------------------------
+    # --- Install folders ---------------------------------------------------
     Write-Step 'Removing the install folder...'
     Remove-PathSafe -Path $InstallDir -Label 'Install folder'
+    if (Test-Path -LiteralPath $OldInstallDir) {
+        Write-Step 'Removing the old pre-0.2.0 install folder...'
+        Remove-PathSafe -Path $OldInstallDir -Label 'Old install folder'
+    }
 
     if ($wantRemoveData) {
         Write-Step 'Removing user data...'
         Remove-PathSafe -Path $DataDir -Label 'Data folder'
+        Remove-PathSafe -Path $OldDataDir -Label 'Old data folder'
     }
-    elseif (Test-Path -LiteralPath $DataDir) {
-        Write-Ok "User data kept: $DataDir"
+    else {
+        foreach ($dir in $dataDirs) {
+            Write-Ok "User data kept: $dir"
+        }
     }
 
     Write-Host ''
     Write-Host 'Uninstall completed successfully.' -ForegroundColor Green
-    if (-not $wantRemoveData -and (Test-Path -LiteralPath $DataDir)) {
-        Write-Host 'If you later want to delete the data as well, remove this folder manually:'
-        Write-Host "  $DataDir"
+    Write-Host 'Your shared folders (MuseDeskFiles / 2BDeskFiles in your user'
+    Write-Host 'profile) were not touched.'
+    if (-not $wantRemoveData -and $dataDirs) {
+        Write-Host 'If you later want to delete the data as well, remove these'
+        Write-Host 'folders manually:'
+        foreach ($dir in $dataDirs) { Write-Host "  $dir" }
     }
     Write-Host ''
 }

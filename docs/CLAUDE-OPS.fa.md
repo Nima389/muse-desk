@@ -5,11 +5,14 @@
 ## اجزا و مسیر ارتباط
 
 ```
-Muse (client/2bdesk-client.mjs) --HTTPS--> relay کور --HTTPS (اتصال خروجی از PC)--> 2BDesk.exe
+Muse (client/musedesk-client.mjs) --HTTPS--> relay کور --HTTPS (اتصال خروجی از PC)--> MuseDesk.exe
 ```
 
 - relay فقط envelopeهای رمز‌شده (ChaCha20-Poly1305) را در mailboxهای هش‌شده نگه می‌دارد و متن فرمان/خروجی را نمی‌بیند؛ فقط متادیتا (زمان، اندازه، IP) را می‌بیند.
-- کلیدها با X25519 هنگام pairing ساخته می‌شوند؛ هر فرمان seq افزایشی دارد و replay رد می‌شود.
+- کلیدها با X25519 هنگام pairing ساخته می‌شوند؛ هر فرمان seq افزایشی دارد و replay رد می‌شود. از نسخه‌ی 0.2.0 کلیدهای نشست چرخش دوره‌ای و forward secrecy دارند؛ برای کلاینت شفاف است و اقدامی لازم نیست.
+- از نسخه‌ی 0.2.0 نام exe و مسیرها عوض شده‌اند: `MuseDesk.exe` در `%LOCALAPPDATA%\MuseDesk`، داده در `%APPDATA%\MuseDesk` و پوشه‌ی پیش‌فرض `%USERPROFILE%\MuseDeskFiles` (نصب‌کننده از نام‌های قبلی 2BDesk مهاجرت می‌کند). پنل فارسی/انگلیسی و تب‌بندی‌شده است و اپ اختیاری Tauri هم همان پنل محلی `127.0.0.1:8765` را باز می‌کند.
+- درخواست‌های تأیید از نسخه‌ی 0.2.0 توضیح ساده، سطح ریسک و امکان اصلاح/رد با یادداشت دارند؛ اگر نیما اصلاح خواست، همان اصلاح را اعمال کن و دوباره نفرستِ بدون تغییر.
+- به‌روزرسانی برنامه از داخل پنل و با بررسی SHA-256/امضا انجام می‌شود؛ هرگز خودت فایل exe را از مسیر دیگری جایگزین نکن.
 - state سمت Muse در `~/.config/2bdesk/client.json` است (یا `2BDESK_CLIENT_STATE`) و کلید خصوصی دارد؛ هرگز آن را چاپ، commit یا به کسی ارسال نکن.
 
 ## راه‌اندازی اولیه (با تأیید نیما)
@@ -19,7 +22,7 @@ Muse (client/2bdesk-client.mjs) --HTTPS--> relay کور --HTTPS (اتصال خر
 3. نیما کد را در چت می‌دهد؛ Muse اجرا می‌کند:
 
 ```bash
-node client/2bdesk-client.mjs pair --relay https://relay.example.com --code XXXX-XXXX-... --name Muse --relay-token <TOKEN>
+node client/musedesk-client.mjs pair --relay https://relay.example.com --code XXXX-XXXX-... --name Muse --relay-token <TOKEN>
 ```
 
 4. نیما روی PC درخواست جفت‌سازی را تأیید می‌کند. سطح پیش‌فرض «فقط مشاهده» است؛ ارتقا فقط از پنل محلی و توسط خود نیما انجام می‌شود.
@@ -27,12 +30,12 @@ node client/2bdesk-client.mjs pair --relay https://relay.example.com --code XXXX
 ## استفاده روزمره
 
 ```bash
-node client/2bdesk-client.mjs status                 # system.info
-node client/2bdesk-client.mjs call ping
-node client/2bdesk-client.mjs call process.list '{"filter":"code"}'
-node client/2bdesk-client.mjs call file.list '{"path":"C:\\\\Users\\\\Nima\\\\2BDeskFiles"}'
-node client/2bdesk-client.mjs shell "Get-ChildItem"  # نیازمند تأیید محلی/اعتماد
-node client/2bdesk-client.mjs whoami                 # بدون نمایش secret
+node client/musedesk-client.mjs status                 # system.info
+node client/musedesk-client.mjs call ping
+node client/musedesk-client.mjs call process.list '{"filter":"code"}'
+node client/musedesk-client.mjs call file.list '{"path":"C:\\\\Users\\\\Nima\\\\MuseDeskFiles"}'
+node client/musedesk-client.mjs shell "Get-ChildItem"  # نیازمند تأیید محلی/اعتماد
+node client/musedesk-client.mjs whoami                 # بدون نمایش secret
 ```
 
 ## متدها و سطح دسترسی
@@ -46,9 +49,9 @@ node client/2bdesk-client.mjs whoami                 # بدون نمایش secre
 نکته‌ها:
 
 - `shell.exec` پارامترهای `command`، `shell` (`powershell` پیش‌فرض، `cmd`، `pwsh`)، `cwd` (باید داخل پوشه مجاز/پروژه باشد) و `timeout_ms` (سقف ۱۰ دقیقه) دارد؛ خروجی هر جریان حداکثر ۲۵۶KB برمی‌گردد.
-- ترمینال تعاملی: `terminal.create` (تأیید محلی) → `terminal.write {id,data}` → `terminal.poll {id,offset}` → `terminal.kill {id}`. نشست به همان کلاینت جفت‌شده بسته است، حداکثر ۴ ساعت عمر دارد و با توقف اضطراری کشته می‌شود. در MVP از pipe استفاده می‌شود، نه ConPTY؛ برنامه‌های تمام‌صفحه ترمینال درست کار نمی‌کنند.
-- فایل‌ها فقط داخل rootهای مجاز و پوشه پروژه‌های ثبت‌شده قابل دسترس‌اند؛ `file.read` سقف ۱MB و `file.write` سقف ۴MB دارد (`text` یا `data_b64`).
-- `screen.capture` تصویر BMP مانیتور اصلی (عرض حداکثر ۱۲۸۰) را به‌صورت `data_b64` برمی‌گرداند؛ مختصات `input.*` بر اساس پیکسل واقعی صفحه است، نه تصویر کوچک‌شده و نه مختصات مانیتورهای دیگر. قبل از کلیک، اسکرین‌شات بگیر و مختصات را تبدیل کن. تا وقتی درخواست تأیید دیگری در انتظار است، `input.*` رد می‌شود.
+- ترمینال تعاملی: `terminal.create` (تأیید محلی) → `terminal.write {id,data}` → `terminal.poll {id,offset}` → `terminal.kill {id}`. نشست به همان کلاینت جفت‌شده بسته است، حداکثر ۴ ساعت عمر دارد و با توقف اضطراری کشته می‌شود. از نسخه‌ی 0.2.0 ترمینال روی ConPTY واقعی اجرا می‌شود؛ برنامه‌های تمام‌صفحه، رنگ‌ها و تغییر اندازه‌ی پنجره درست کار می‌کنند، ولی خروجی شامل کدهای ANSI است و هنگام خواندن باید آن‌ها را در نظر بگیری.
+- فایل‌ها فقط داخل rootهای مجاز و پوشه پروژه‌های ثبت‌شده قابل دسترس‌اند؛ از نسخه‌ی 0.2.0 انتقال فایل‌های بزرگ تکه‌تکه (chunked) انجام می‌شود و سقف تک‌پیام قبلی (`file.read` ‏۱MB و `file.write` ‏۴MB) دیگر محدودیت نهایی نیست، ولی برای فایل‌های کوچک همان مسیر ساده کافی است.
+- `screen.capture` از نسخه‌ی 0.2.0 همه‌ی مانیتورها را با DPI هر کدام پوشش می‌دهد و تصویر را به‌صورت `data_b64` برمی‌گرداند؛ مختصات `input.*` بر اساس پیکسل واقعی دسکتاپ مجازی است، نه تصویر کوچک‌شده. قبل از کلیک، اسکرین‌شات بگیر و مختصات را تبدیل کن. تا وقتی درخواست تأیید دیگری در انتظار است، `input.*` رد می‌شود.
 - خطاهای مهم: `paused` (توقف اضطراری)، `permission_denied` (سطح دسترسی)، `denied_by_user` (رد یا انقضای تأیید)، `expired`/`clock_skew` (ساعت‌ها)، `not_found`.
 
 ## قواعد رفتاری Muse

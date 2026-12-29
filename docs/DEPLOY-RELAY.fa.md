@@ -51,17 +51,17 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ### ۱. قرار دادن فایل‌ها و نصب وابستگی‌ها
 
 ```bash
-sudo mkdir -p /opt/2b-desk-relay
-sudo cp -r relay/* /opt/2b-desk-relay/
-cd /opt/2b-desk-relay
+sudo mkdir -p /opt/muse-desk-relay
+sudo cp -r relay/* /opt/muse-desk-relay/
+cd /opt/muse-desk-relay
 npm ci --omit=dev   # یا: npm install --omit=dev
 ```
 
 یک کاربر سیستمی جدا برای اجرای سرویس بسازید تا Relay با root اجرا نشود:
 
 ```bash
-sudo useradd --system --home /opt/2b-desk-relay --shell /usr/sbin/nologin relay2b
-sudo chown -R relay2b:relay2b /opt/2b-desk-relay
+sudo useradd --system --home /opt/muse-desk-relay --shell /usr/sbin/nologin relay2b
+sudo chown -R relay2b:relay2b /opt/muse-desk-relay
 ```
 
 ### ۲. فایل محیطی توکن
@@ -93,9 +93,9 @@ Wants=network-online.target
 Type=simple
 User=relay2b
 Group=relay2b
-WorkingDirectory=/opt/2b-desk-relay
+WorkingDirectory=/opt/muse-desk-relay
 EnvironmentFile=/etc/2b-desk-relay.env
-ExecStart=/usr/bin/node /opt/2b-desk-relay/relay.mjs
+ExecStart=/usr/bin/node /opt/muse-desk-relay/relay.mjs
 Restart=on-failure
 RestartSec=3
 
@@ -104,7 +104,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/2b-desk-relay
+ReadWritePaths=/opt/muse-desk-relay
 
 [Install]
 WantedBy=multi-user.target
@@ -232,6 +232,15 @@ New-NetFirewallRule -DisplayName 'Muse Desk Relay HTTP (ACME/redirect)' -Directi
 3. پورت داخلی Relay از بیرون در دسترس نیست.
 4. عامل دسکتاپ و کلاینت Muse هر دو با همان `RELAY_TOKEN` و آدرس `https://...` تنظیم شده‌اند و اتصال برقرار می‌شود.
 5. توکن واقعی در هیچ فایل داخل مخزن، اسکرین‌شات یا چتی نیست.
+
+## گزینه‌ی C: پیش‌تنظیم Deepnote (بدون سرور شخصی)
+
+اگر VPS یا سرور شخصی ندارید، از نسخه‌ی 0.2.0 می‌توانید Relay را روی یک پروژه‌ی Deepnote اجرا کنید: یک Relay عمومی به‌همراه صفحه‌ی ساخت توکن، تا بدون خرید سرور هم اتصال برقرار شود.
+
+- در پنل Muse Desk پیش‌تنظیم Deepnote را انتخاب کنید و آدرس Relay و توکن ساخته‌شده را همان‌جا وارد کنید؛ توکن را مثل رمز نگه دارید و در چت عمومی نگذارید.
+- تضمین‌های امنیتی همان است: پیام‌ها سرتاسری رمز می‌شوند و Deepnote فقط envelope رمز‌شده و متادیتا (زمان/حجم/IP) می‌بیند؛ خواندن یا جعل فرمان ممکن نیست.
+- محدودیت‌ها: دسترس‌پذیری به پلتفرم Deepnote و خواب/بیداری ماشین آن وابسته است (ممکن است پس از بی‌کاری طولانی نیاز به اجرای دوباره‌ی نوت‌بوک باشد) و متادیتای اتصال نزد پلتفرم می‌ماند. برای استفاده‌ی پایدار و جدی، گزینه‌ی A یا B روی سرور خودتان پیشنهاد می‌شود.
+- اگر توکن لو رفت، توکن تازه بسازید و در هر دو سر (پنل و کلاینت) عوض کنید؛ اتصال‌های با توکن قبلی قطع می‌شوند.
 
 ## نگهداری
 

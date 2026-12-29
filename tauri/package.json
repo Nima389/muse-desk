@@ -1,0 +1,1 @@
+{"description":"Muse Desk panel window (Tauri v2 shell)","devDependencies":{"@tauri-apps/cli":"^2"},"name":"musedesk-tauri","private":true,"scripts":{"build":"tauri build","dev":"tauri dev","tauri":"tauri"},"version":"0.2.0"}

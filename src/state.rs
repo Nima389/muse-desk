@@ -1,11 +1,22 @@
 // Persistent state, pairing/client registry, pending approvals, audit log.
 use crate::crypto::*;
 use crate::json::Value;
+use crate::risk::RiskAssessment;
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Environment lookup with MuseDesk rename: MUSEDESK_* wins, the old
+/// 2BDESK_* name is still accepted so existing setups keep working.
+pub fn env_var(new_name: &str, old_name: &str) -> Option<String> {
+    std::env::var(new_name).ok().or_else(|| std::env::var(old_name).ok())
+}
+
+pub fn env_flag(new_name: &str, old_name: &str) -> bool {
+    env_var(new_name, old_name).is_some()
+}
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -36,6 +47,44 @@ impl Tier {
             _ => Tier::Observe,
         }
     }
+    /// Trust fallback may only be observe/act: falling back to Trusted
+    /// would make trust expiry a no-op.
+    pub fn parse_fallback(s: &str) -> Tier {
+        match s {
+            "act" => Tier::Act,
+            _ => Tier::Observe,
+        }
+    }
+}
+
+/// Pure trust-expiry logic (unit-tested): if a trust window was set and
+/// has ended at `now`, every Trusted client drops to `fallback` and the
+/// window is cleared. Returns true when an expiry was applied.
+pub fn apply_trust_expiry(
+    trust_until: &mut u64,
+    now: u64,
+    fallback: Tier,
+    tiers: &mut [Tier],
+) -> bool {
+    if *trust_until == 0 || *trust_until > now {
+        return false;
+    }
+    for tier in tiers.iter_mut() {
+        if *tier == Tier::Trusted {
+            *tier = fallback;
+        }
+    }
+    *trust_until = 0;
+    true
+}
+
+/// Outcome of a local approval request. Correction carries the user's
+/// feedback text verbatim back to the requesting client.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApprovalOutcome {
+    Approved,
+    Denied,
+    Correction(String),
 }
 
 #[derive(Clone)]
@@ -56,6 +105,42 @@ pub struct Client {
     pub k_a2c: [u8; 32],
     pub mb_agent: String,
     pub mb_client: String,
+    /// Negotiated protocol version (1 = legacy static keys, 2 =
+    /// ephemeral session). Persisted as a capability hint only; the
+    /// ephemeral session itself is never persisted.
+    pub proto_version: u64,
+    /// Live v2 ephemeral session, if a hello handshake completed.
+    pub session: Option<SessionState>,
+}
+
+/// Ephemeral v2 session material (forward secrecy). `root` is derived
+/// from static DH || ephemeral DH; per-epoch message keys are derived
+/// from it (ratchet-lite: new epoch every 100 messages; the whole
+/// session expires after 1 hour and must be re-handshaken).
+#[derive(Clone)]
+pub struct SessionState {
+    pub root: [u8; 32],
+    pub transcript: [u8; 32],
+    pub mb_agent: String,
+    pub mb_client: String,
+    pub established_at: u64,
+    pub cursor: u64,
+}
+
+pub const SESSION_MAX_AGE_MS: u64 = 60 * 60 * 1000;
+pub const SESSION_EPOCH_MESSAGES: u64 = 100;
+
+impl SessionState {
+    pub fn is_fresh(&self, now: u64) -> bool {
+        now.saturating_sub(self.established_at) <= SESSION_MAX_AGE_MS
+    }
+    /// Epoch for a message seq: rekey every SESSION_EPOCH_MESSAGES.
+    pub fn epoch_for_seq(seq: u64) -> u64 {
+        seq.saturating_sub(1) / SESSION_EPOCH_MESSAGES
+    }
+    pub fn key_for(&self, direction: &str, seq: u64) -> [u8; 32] {
+        session_epoch_key(&self.root, &self.transcript, direction, Self::epoch_for_seq(seq))
+    }
 }
 
 #[derive(Clone)]
@@ -71,7 +156,12 @@ pub struct Pending {
     pub summary: String,
     pub client_fingerprint: Option<String>,
     pub expires_at: u64,
-    pub tx: mpsc::Sender<bool>,
+    pub risk_score: u8,
+    pub risk_level: String,
+    pub risk_reasons: Vec<String>,
+    pub explanation_fa: String,
+    pub explanation_en: String,
+    pub tx: mpsc::Sender<ApprovalOutcome>,
 }
 
 pub struct Pairing {
@@ -79,6 +169,8 @@ pub struct Pairing {
     pub code: String,
     pub expires_at: u64,
     pub cursor: u64,
+    /// Cursor on the v2 pairing mailbox (musedesk labels).
+    pub cursor_v2: u64,
 }
 
 pub struct TerminalSession {
@@ -87,11 +179,61 @@ pub struct TerminalSession {
     pub shell: String,
     pub cwd: String,
     pub expires_at: u64,
-    pub child: Mutex<std::process::Child>,
-    pub stdin: Mutex<Option<std::process::ChildStdin>>,
+    pub pid: u32,
+    /// True when backed by a Windows ConPTY pseudo-console.
+    pub pty: bool,
+    /// Pipe-backed child (None for ConPTY sessions).
+    pub child: Mutex<Option<std::process::Child>>,
+    /// ConPTY process handle wrapper (Windows only; None otherwise).
+    pub conpty: Mutex<Option<crate::platform::ConPty>>,
+    pub stdin: Mutex<Option<Box<dyn Write + Send>>>,
     /// (base_offset, bytes) ring buffer capped at 1 MiB
     pub buffer: Mutex<(u64, Vec<u8>)>,
     pub started_at: u64,
+}
+
+impl TerminalSession {
+    /// (running, exit_code)
+    pub fn status(&self) -> (bool, Option<i64>) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(child) = guard.as_mut() {
+                return match child.try_wait() {
+                    Ok(Some(status)) => (false, status.code().map(|c| c as i64)),
+                    _ => (true, None),
+                };
+            }
+        }
+        if let Ok(guard) = self.conpty.lock() {
+            if let Some(pty) = guard.as_ref() {
+                return match pty.exit_code() {
+                    Some(code) => (false, Some(code as i64)),
+                    None => (true, None),
+                };
+            }
+        }
+        (false, None)
+    }
+
+    /// Close stdin and kill the process tree (emergency stop, expiry,
+    /// terminal.kill). Idempotent.
+    pub fn shutdown(&self) {
+        if let Ok(mut stdin) = self.stdin.lock() {
+            *stdin = None;
+        }
+        crate::platform::kill_process_tree(self.pid);
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(child) = guard.as_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        if let Ok(mut guard) = self.conpty.lock() {
+            if let Some(pty) = guard.as_mut() {
+                pty.terminate();
+            }
+            *guard = None;
+        }
+    }
 }
 
 pub struct State {
@@ -106,12 +248,25 @@ pub struct State {
     pub ui_token: String,
     pub paused: bool,
     pub trust_until: u64,
+    /// Tier Trusted clients fall back to when the trust window ends
+    /// (Observe or Act only; persisted).
+    pub trust_fallback: Tier,
+    /// Panel language: "fa" (default) or "en" (persisted).
+    pub language: String,
+    /// Relay preset chosen in the panel: "custom" or "deepnote"
+    /// (persisted; the preset only guides panel URL/token entry, the
+    /// agent stores no preset token).
+    pub relay_preset: String,
     pub roots: Vec<String>,
     pub projects: Vec<Project>,
     pub clients: Vec<Client>,
     pub pending: HashMap<String, Pending>,
     pub pairing: Option<Pairing>,
     pub terminals: HashMap<String, Arc<TerminalSession>>,
+    /// Approved chunked-upload windows: (client fingerprint, canonical
+    /// path, expires_at_ms). Memory-only; one approval covers a whole
+    /// upload to the same path for 10 minutes.
+    pub write_windows: Vec<(String, String, u64)>,
     pub audit_tail: Vec<Value>,
     pub relay_connected: bool,
     pub relay_last_error: String,
@@ -129,10 +284,18 @@ struct AuditLog {
     last_hash: String,
 }
 
-pub fn data_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("2BDESK_DATA") {
-        return PathBuf::from(d);
+fn new_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata).join("MuseDesk");
+        }
     }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".local/share/musedesk")
+}
+
+fn old_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(appdata) = std::env::var("APPDATA") {
@@ -143,21 +306,99 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(home).join(".local/share/2bdesk")
 }
 
+/// Copy every file that exists under `old` but not under `new`
+/// (recursively). Never overwrites, never deletes the old tree.
+/// Returns Err if any copy or size verification fails.
+pub fn copy_missing_files(old: &Path, new: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(new)?;
+    for entry in std::fs::read_dir(old)? {
+        let entry = entry?;
+        let src = entry.path();
+        let dst = new.join(entry.file_name());
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            copy_missing_files(&src, &dst)?;
+        } else if meta.is_file() && !dst.exists() {
+            std::fs::copy(&src, &dst)?;
+            let copied = std::fs::metadata(&dst)?.len();
+            if copied != meta.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    format!("migration copy size mismatch for {}", src.display()),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Some(d) = env_var("MUSEDESK_DATA", "2BDESK_DATA") {
+        return PathBuf::from(d);
+    }
+    let new = new_data_dir();
+    let old = old_data_dir();
+    // Rename migration: if the new dir has no config yet but the old
+    // 2BDesk dir does, copy its contents over (pairing/config survive).
+    // The old dir is left untouched. If the copy fails, keep using the
+    // old dir rather than starting unpaired.
+    if !new.join("config.json").exists() && old.join("config.json").exists() {
+        match copy_missing_files(&old, &new) {
+            Ok(()) if new.join("config.json").exists() => return new,
+            _ => return old,
+        }
+    }
+    new
+}
+
+fn home_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+    }
+}
+
 fn default_root() -> PathBuf {
-    if let Ok(r) = std::env::var("2BDESK_ROOT") {
+    if let Some(r) = env_var("MUSEDESK_ROOT", "2BDESK_ROOT") {
         return PathBuf::from(r);
     }
-    #[cfg(windows)]
-    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
-    #[cfg(not(windows))]
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join("2BDeskFiles")
+    home_dir().join("MuseDeskFiles")
+}
+
+fn old_default_root() -> PathBuf {
+    home_dir().join("2BDeskFiles")
 }
 
 pub fn fingerprint_of(pubkey: &[u8; 32]) -> String {
     sha256_hex(pubkey)[..16].to_string()
 }
 
+// ---- protocol labels ----
+// v1 (legacy, still accepted on receive so a v0.1 client keeps working):
+pub const AAD_C2A_V1: &[u8] = b"2bdesk/v1/c2a";
+pub const AAD_A2C_V1: &[u8] = b"2bdesk/v1/a2c";
+pub const AAD_PAIR_V1: &[u8] = b"2bdesk-pair-v1";
+// v2 (MuseDesk rename + ephemeral session; used only after negotiation):
+pub const AAD_C2A_V2: &[u8] = b"musedesk/v2/c2a";
+pub const AAD_A2C_V2: &[u8] = b"musedesk/v2/a2c";
+pub const AAD_PAIR_V2: &[u8] = b"musedesk-pair-v2";
+
+/// Which protocol version to speak given what the peer announced.
+/// Anything other than an explicit 2 stays on v1 (fail-safe downgrade
+/// only for peers that never offered v2).
+pub fn negotiate_proto(peer_proto: Option<u64>) -> u64 {
+    match peer_proto {
+        Some(2) => 2,
+        _ => 1,
+    }
+}
+
+/// Legacy v1 static session derivation (unchanged labels: existing
+/// pairings must keep deriving identical keys/mailboxes).
 pub fn derive_session(
     device_priv: &[u8; 32],
     client_pub: &[u8; 32],
@@ -181,6 +422,77 @@ pub fn derive_session(
     k_c2a.copy_from_slice(&k_c2a_v);
     k_a2c.copy_from_slice(&k_a2c_v);
     (k_c2a, k_a2c, mb_agent, mb_client)
+}
+
+/// v2 ephemeral session derivation (forward secrecy).
+///
+/// transcript = SHA256("musedesk/transcript/v2" || client_pub ||
+///   device_pub || client_eph_pub || agent_eph_pub || client_nonce ||
+///   agent_nonce)
+/// root = HKDF-SHA256(ikm = static_dh || ephemeral_dh,
+///   salt = transcript, info = "musedesk/session-root/v2", 32)
+/// epoch key(dir, epoch) = HKDF(ikm = root, salt = transcript,
+///   info = "musedesk/{dir}/v2/epoch/{epoch}", 32), dir = c2a|a2c,
+///   epoch = (seq-1)/100 (ratchet-lite rekey every 100 messages).
+/// mailboxes = hex(HKDF(root, transcript,
+///   "musedesk/mailbox/{agent|client}/v2", 32))
+///
+/// Both DH secrets feed the root, so compromising the long-term keys
+/// later does not decrypt a past session whose ephemeral keys are gone,
+/// and a man-in-the-middle without the static keys cannot forge one.
+pub fn derive_session_v2(
+    device_priv: &[u8; 32],
+    client_pub: &[u8; 32],
+    agent_eph_priv: &[u8; 32],
+    client_eph_pub: &[u8; 32],
+    client_nonce: &[u8],
+    agent_nonce: &[u8],
+) -> Option<SessionState> {
+    let static_dh = x25519(device_priv, client_pub);
+    let ephemeral_dh = x25519(agent_eph_priv, client_eph_pub);
+    if is_zero(&static_dh) || is_zero(&ephemeral_dh) {
+        return None;
+    }
+    let device_pub = x25519_public(device_priv);
+    let agent_eph_pub = x25519_public(agent_eph_priv);
+    let mut transcript_data = Vec::new();
+    transcript_data.extend_from_slice(b"musedesk/transcript/v2");
+    transcript_data.extend_from_slice(client_pub);
+    transcript_data.extend_from_slice(&device_pub);
+    transcript_data.extend_from_slice(client_eph_pub);
+    transcript_data.extend_from_slice(&agent_eph_pub);
+    transcript_data.extend_from_slice(client_nonce);
+    transcript_data.extend_from_slice(agent_nonce);
+    let transcript = sha256(&transcript_data);
+    let mut ikm = Vec::with_capacity(64);
+    ikm.extend_from_slice(&static_dh);
+    ikm.extend_from_slice(&ephemeral_dh);
+    let root_v = hkdf_sha256(&ikm, &transcript, b"musedesk/session-root/v2", 32);
+    let mut root = [0u8; 32];
+    root.copy_from_slice(&root_v);
+    let mb_agent = hex_encode(&hkdf_sha256(&root, &transcript, b"musedesk/mailbox/agent/v2", 32));
+    let mb_client = hex_encode(&hkdf_sha256(&root, &transcript, b"musedesk/mailbox/client/v2", 32));
+    Some(SessionState {
+        root,
+        transcript,
+        mb_agent,
+        mb_client,
+        established_at: now_ms(),
+        cursor: 0,
+    })
+}
+
+pub fn session_epoch_key(
+    root: &[u8; 32],
+    transcript: &[u8; 32],
+    direction: &str,
+    epoch: u64,
+) -> [u8; 32] {
+    let info = format!("musedesk/{}/v2/epoch/{}", direction, epoch);
+    let v = hkdf_sha256(root, transcript, info.as_bytes(), 32);
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&v);
+    key
 }
 
 #[cfg(windows)]
@@ -223,6 +535,11 @@ mod dpapi {
     const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
 
     fn entropy(label: &str) -> Vec<u8> {
+        // New MuseDesk label for everything we protect from now on.
+        format!("musedesk/config/v2/{}", label).into_bytes()
+    }
+
+    fn entropy_legacy(label: &str) -> Vec<u8> {
         format!("2bdesk/config/v1/{}", label).into_bytes()
     }
 
@@ -259,7 +576,15 @@ mod dpapi {
     }
 
     pub fn unprotect(label: &str, data: &[u8]) -> Option<Vec<u8>> {
-        let entropy = entropy(label);
+        // Try the new label first, then the legacy 2BDesk label so
+        // secrets protected by v0.1 still decrypt (they are re-protected
+        // under the new label on the next save).
+        unprotect_with(&entropy(label), data)
+            .or_else(|| unprotect_with(&entropy_legacy(label), data))
+    }
+
+    fn unprotect_with(entropy: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+        let entropy = entropy.to_vec();
         let data_in = DataBlob {
             cb_data: data.len() as u32,
             pb_data: data.as_ptr() as *mut u8,
@@ -348,12 +673,16 @@ impl Shared {
             ui_token: String::new(),
             paused: false,
             trust_until: 0,
+            trust_fallback: Tier::Observe,
+            language: "fa".to_string(),
+            relay_preset: "custom".to_string(),
             roots: Vec::new(),
             projects: Vec::new(),
             clients: Vec::new(),
             pending: HashMap::new(),
             pairing: None,
             terminals: HashMap::new(),
+            write_windows: Vec::new(),
             audit_tail: Vec::new(),
             relay_connected: false,
             relay_last_error: String::new(),
@@ -385,6 +714,18 @@ impl Shared {
                 .and_then(|b| String::from_utf8(b).ok())
                 .unwrap_or_default();
             state.paused = cfg.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
+            state.trust_until = cfg.get("trust_until").and_then(|v| v.as_u64()).unwrap_or(0);
+            state.trust_fallback = Tier::parse_fallback(
+                cfg.get("trust_fallback").and_then(|v| v.as_str()).unwrap_or("observe"),
+            );
+            state.language = match cfg.get("language").and_then(|v| v.as_str()) {
+                Some("en") => "en".to_string(),
+                _ => "fa".to_string(),
+            };
+            state.relay_preset = match cfg.get("relay_preset").and_then(|v| v.as_str()) {
+                Some("deepnote") => "deepnote".to_string(),
+                _ => "custom".to_string(),
+            };
             if let Some(roots) = cfg.get("roots").and_then(|v| v.as_arr()) {
                 state.roots = roots.iter().filter_map(|r| r.as_str().map(|s| s.to_string())).collect();
             }
@@ -459,6 +800,10 @@ impl Shared {
                                     k_a2c,
                                     mb_agent,
                                     mb_client,
+                                    proto_version: negotiate_proto(
+                                        c.get("proto_version").and_then(|v| v.as_u64()),
+                                    ),
+                                    session: None,
                                 });
                             }
                         }
@@ -470,12 +815,34 @@ impl Shared {
             let root = default_root();
             let _ = std::fs::create_dir_all(&root);
             state.roots.push(root.to_string_lossy().to_string());
+            // Keep the old 2BDeskFiles folder allowed too if it exists.
+            let old_root = old_default_root();
+            if old_root.is_dir()
+                && old_root != root
+                && !state.roots.iter().any(|r| r == &old_root.to_string_lossy().to_string())
+            {
+                state.roots.push(old_root.to_string_lossy().to_string());
+            }
+        } else {
+            // Rename migration for the default folder: an existing config
+            // that allowed ~/2BDeskFiles also gets ~/MuseDeskFiles (the
+            // old root stays allowed). If the user removed both, respect
+            // that and add nothing.
+            let old_root = old_default_root().to_string_lossy().to_string();
+            let new_root = default_root();
+            let new_root_s = new_root.to_string_lossy().to_string();
+            if state.roots.iter().any(|r| r == &old_root)
+                && !state.roots.iter().any(|r| r == &new_root_s)
+            {
+                let _ = std::fs::create_dir_all(&new_root);
+                state.roots.push(new_root_s);
+            }
         }
         // Environment overrides (used by tests and headless setups)
-        if let Ok(url) = std::env::var("2BDESK_RELAY") {
+        if let Some(url) = env_var("MUSEDESK_RELAY", "2BDESK_RELAY") {
             state.relay_url = url;
         }
-        if let Ok(token) = std::env::var("2BDESK_RELAY_TOKEN") {
+        if let Some(token) = env_var("MUSEDESK_RELAY_TOKEN", "2BDESK_RELAY_TOKEN") {
             state.relay_token = token;
         }
 
@@ -513,9 +880,57 @@ impl Shared {
             audit: Mutex::new(AuditLog { path: audit_path, last_hash }),
         });
         if save_on_load {
+            // A trust window that expired while the agent was off still
+            // downgrades Trusted clients to the fallback tier.
+            shared.enforce_trust_expiry();
             shared.save();
         }
         shared
+    }
+
+    /// If the trust window has ended, downgrade every Trusted client to
+    /// the configured fallback tier, clear the window, audit and save.
+    /// Called whenever status/execute/UI state is computed.
+    pub fn enforce_trust_expiry(&self) -> bool {
+        let changed = {
+            let mut st = self.inner.lock().unwrap();
+            let fallback = st.trust_fallback;
+            let mut tiers: Vec<Tier> = st.clients.iter().map(|c| c.tier).collect();
+            let changed =
+                apply_trust_expiry(&mut st.trust_until, now_ms(), fallback, &mut tiers);
+            if changed {
+                for (client, tier) in st.clients.iter_mut().zip(tiers.iter()) {
+                    client.tier = *tier;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.audit(
+                "local.trust",
+                "trust-expired",
+                "پنجره اعتماد تمام شد؛ سطح Trusted به سطح جایگزین برگشت",
+            );
+            self.save();
+        }
+        changed
+    }
+
+    /// End the trust window now (panel cancel): Trusted clients drop to
+    /// the fallback tier immediately.
+    pub fn end_trust(&self, decision: &str) {
+        {
+            let mut st = self.inner.lock().unwrap();
+            let fallback = st.trust_fallback;
+            st.trust_until = 0;
+            for client in st.clients.iter_mut() {
+                if client.tier == Tier::Trusted {
+                    client.tier = fallback;
+                }
+            }
+        }
+        self.audit("local.trust", decision, "پنجره اعتماد بسته شد");
+        self.save();
     }
 
     pub fn save(&self) {
@@ -541,6 +956,7 @@ impl Shared {
                     ("seq_in", Value::from(c.seq_in)),
                     ("seq_out", Value::from(c.seq_out)),
                     ("cursor", Value::from(c.cursor)),
+                    ("proto_version", Value::from(c.proto_version)),
                 ])
             })
             .collect();
@@ -592,6 +1008,10 @@ impl Shared {
             st.ui_token.clone(),
         );
         pairs.push(("paused", Value::from(st.paused)));
+        pairs.push(("trust_until", Value::from(st.trust_until)));
+        pairs.push(("trust_fallback", Value::from(st.trust_fallback.as_str())));
+        pairs.push(("language", Value::from(st.language.clone())));
+        pairs.push(("relay_preset", Value::from(st.relay_preset.clone())));
         pairs.push((
             "roots",
             Value::Arr(st.roots.iter().map(|r| Value::from(r.clone())).collect()),
@@ -653,21 +1073,22 @@ impl Shared {
         }
     }
 
-    /// Register a pending approval and block until the user decides or it
-    /// expires (90s). Returns true if approved.
+    /// Register a pending approval and block until the user decides or
+    /// it expires (90s). The risk assessment is shown in the panel.
     pub fn request_approval(
         &self,
         method: &str,
         summary: &str,
         client_fingerprint: Option<&str>,
-    ) -> bool {
+        risk: &RiskAssessment,
+    ) -> ApprovalOutcome {
         #[cfg(debug_assertions)]
-        if std::env::var("2BDESK_AUTO_APPROVE").is_ok() {
+        if env_flag("MUSEDESK_AUTO_APPROVE", "2BDESK_AUTO_APPROVE") {
             self.audit(method, "auto-approved-test", summary);
-            return true;
+            return ApprovalOutcome::Approved;
         }
         let id = hex_encode(&random_vec(8));
-        let (tx, rx) = mpsc::channel::<bool>();
+        let (tx, rx) = mpsc::channel::<ApprovalOutcome>();
         {
             let mut st = self.inner.lock().unwrap();
             let per_client = client_fingerprint
@@ -681,7 +1102,7 @@ impl Shared {
             if st.pending.len() >= 5 || per_client >= 2 {
                 drop(st);
                 self.audit(method, "approval-rate-limited", summary);
-                return false;
+                return ApprovalOutcome::Denied;
             }
             st.pending.insert(
                 id.clone(),
@@ -691,29 +1112,41 @@ impl Shared {
                     summary: summary.to_string(),
                     client_fingerprint: client_fingerprint.map(|s| s.to_string()),
                     expires_at: now_ms() + 90_000,
+                    risk_score: risk.score,
+                    risk_level: risk.level.to_string(),
+                    risk_reasons: risk.reasons.clone(),
+                    explanation_fa: risk.explanation_fa.clone(),
+                    explanation_en: risk.explanation_en.clone(),
                     tx,
                 },
             );
         }
         crate::platform::notify("Muse Desk — درخواست تأیید", summary);
         self.audit(method, "approval-requested", summary);
-        let approved = rx
+        let outcome = rx
             .recv_timeout(std::time::Duration::from_secs(90))
-            .unwrap_or(false);
+            .unwrap_or(ApprovalOutcome::Denied);
         {
             let mut st = self.inner.lock().unwrap();
             st.pending.remove(&id);
         }
-        self.audit(
-            method,
-            if approved { "approved" } else { "denied" },
-            summary,
-        );
-        approved
+        match &outcome {
+            ApprovalOutcome::Approved => self.audit(method, "approved", summary),
+            ApprovalOutcome::Denied => self.audit(method, "denied", summary),
+            ApprovalOutcome::Correction(feedback) => {
+                // Feedback first so audit truncation keeps it.
+                self.audit(
+                    method,
+                    "correction",
+                    &format!("feedback: {}\n{}", feedback, summary),
+                )
+            }
+        }
+        outcome
     }
 
     pub fn deny_pending_for_client(&self, fingerprint: &str) {
-        let senders: Vec<mpsc::Sender<bool>> = {
+        let senders: Vec<mpsc::Sender<ApprovalOutcome>> = {
             let st = self.inner.lock().unwrap();
             st.pending
                 .values()
@@ -722,34 +1155,38 @@ impl Shared {
                 .collect()
         };
         for tx in senders {
-            let _ = tx.send(false);
+            let _ = tx.send(ApprovalOutcome::Denied);
         }
     }
 
-    /// Emergency stop: deny every pending approval, clear trust, and kill
-    /// agent-owned terminals. Used by panel, tray and hotkey alike.
+    /// Emergency stop: deny every pending approval, clear trust (and
+    /// drop Trusted clients to the fallback tier), and kill agent-owned
+    /// terminals. Used by panel, tray and hotkey alike.
     pub fn emergency_pause(&self) {
-        let (terminals, senders): (Vec<Arc<TerminalSession>>, Vec<mpsc::Sender<bool>>) = {
+        let (terminals, senders): (
+            Vec<Arc<TerminalSession>>,
+            Vec<mpsc::Sender<ApprovalOutcome>>,
+        ) = {
             let mut st = self.inner.lock().unwrap();
             st.paused = true;
             st.trust_until = 0;
+            st.write_windows.clear();
+            let fallback = st.trust_fallback;
+            for client in st.clients.iter_mut() {
+                if client.tier == Tier::Trusted {
+                    client.tier = fallback;
+                }
+            }
             (
                 st.terminals.drain().map(|(_, t)| t).collect(),
                 st.pending.values().map(|p| p.tx.clone()).collect(),
             )
         };
         for tx in senders {
-            let _ = tx.send(false);
+            let _ = tx.send(ApprovalOutcome::Denied);
         }
         for t in terminals {
-            if let Ok(mut stdin) = t.stdin.lock() {
-                *stdin = None;
-            }
-            if let Ok(mut child) = t.child.lock() {
-                crate::platform::kill_process_tree(child.id());
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            t.shutdown();
         }
         self.save();
         self.audit("local.pause", "paused", "توقف اضطراری فعال شد");
@@ -764,15 +1201,155 @@ impl Shared {
         self.audit("local.pause", "resumed", "دسترسی دوباره فعال شد");
     }
 
-    pub fn resolve_pending(&self, id: &str, approved: bool) -> bool {
+    pub fn resolve_pending(&self, id: &str, outcome: ApprovalOutcome) -> bool {
         let tx = {
             let st = self.inner.lock().unwrap();
             st.pending.get(id).map(|p| p.tx.clone())
         };
         match tx {
-            Some(tx) => tx.send(approved).is_ok(),
+            Some(tx) => tx.send(outcome).is_ok(),
             None => false,
         }
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trust_expiry_downgrades_to_fallback() {
+        let mut tiers = vec![Tier::Trusted, Tier::Act, Tier::Trusted, Tier::Observe];
+        let mut until = 1_000u64;
+        // Not yet expired.
+        assert!(!apply_trust_expiry(&mut until, 999, Tier::Act, &mut tiers));
+        assert_eq!(tiers[0], Tier::Trusted);
+        assert_eq!(until, 1_000);
+        // Expired at exactly trust_until.
+        assert!(apply_trust_expiry(&mut until, 1_000, Tier::Act, &mut tiers));
+        assert_eq!(tiers, vec![Tier::Act, Tier::Act, Tier::Act, Tier::Observe]);
+        assert_eq!(until, 0);
+        // No window set: Trusted without a timer is left alone by the
+        // pure fn (commands still confirm because no window is active),
+        // and a second call is a no-op.
+        let mut tiers2 = vec![Tier::Trusted];
+        let mut until2 = 0u64;
+        assert!(!apply_trust_expiry(&mut until2, 5_000, Tier::Observe, &mut tiers2));
+        assert_eq!(tiers2[0], Tier::Trusted);
+    }
+
+    #[test]
+    fn trust_fallback_never_trusted() {
+        assert_eq!(Tier::parse_fallback("act"), Tier::Act);
+        assert_eq!(Tier::parse_fallback("trusted"), Tier::Observe);
+        assert_eq!(Tier::parse_fallback("observe"), Tier::Observe);
+        assert_eq!(Tier::parse_fallback("garbage"), Tier::Observe);
+    }
+
+    #[test]
+    fn negotiate_proto_fallback() {
+        assert_eq!(negotiate_proto(Some(2)), 2);
+        assert_eq!(negotiate_proto(Some(1)), 1);
+        assert_eq!(negotiate_proto(None), 1);
+        assert_eq!(negotiate_proto(Some(99)), 1);
+    }
+
+    #[test]
+    fn session_v2_derivation_both_sides_agree() {
+        // Agent side uses derive_session_v2; client side recomputes the
+        // same root from its private keys (mirrors the documented
+        // formula the client implements).
+        let device_priv = [3u8; 32];
+        let client_priv = [5u8; 32];
+        let client_pub = x25519_public(&client_priv);
+        let agent_eph_priv = [7u8; 32];
+        let client_eph_priv = [11u8; 32];
+        let client_eph_pub = x25519_public(&client_eph_priv);
+        let agent_eph_pub = x25519_public(&agent_eph_priv);
+        let session = derive_session_v2(
+            &device_priv,
+            &client_pub,
+            &agent_eph_priv,
+            &client_eph_pub,
+            b"client-nonce-123",
+            b"agent-nonce-4567",
+        )
+        .unwrap();
+
+        let device_pub = x25519_public(&device_priv);
+        let static_dh = x25519(&client_priv, &device_pub);
+        let ephemeral_dh = x25519(&client_eph_priv, &agent_eph_pub);
+        let mut td = Vec::new();
+        td.extend_from_slice(b"musedesk/transcript/v2");
+        td.extend_from_slice(&client_pub);
+        td.extend_from_slice(&device_pub);
+        td.extend_from_slice(&client_eph_pub);
+        td.extend_from_slice(&agent_eph_pub);
+        td.extend_from_slice(b"client-nonce-123");
+        td.extend_from_slice(b"agent-nonce-4567");
+        let transcript = sha256(&td);
+        let mut ikm = Vec::new();
+        ikm.extend_from_slice(&static_dh);
+        ikm.extend_from_slice(&ephemeral_dh);
+        let root = hkdf_sha256(&ikm, &transcript, b"musedesk/session-root/v2", 32);
+        assert_eq!(&session.root[..], &root[..]);
+        assert_eq!(session.transcript, transcript);
+        assert_eq!(
+            session.mb_agent,
+            hex_encode(&hkdf_sha256(&root, &transcript, b"musedesk/mailbox/agent/v2", 32))
+        );
+        // Mailboxes differ from v1 and from each other.
+        let (_, _, mb_a1, _) = derive_session(&device_priv, &client_pub, b"client-nonce-123", b"agent-nonce-4567");
+        assert_ne!(session.mb_agent, mb_a1);
+        assert_ne!(session.mb_agent, session.mb_client);
+    }
+
+    #[test]
+    fn session_v2_ephemeral_changes_keys_and_epochs_rekey() {
+        let device_priv = [3u8; 32];
+        let client_pub = x25519_public(&[5u8; 32]);
+        let s1 = derive_session_v2(&device_priv, &client_pub, &[7u8; 32], &x25519_public(&[11u8; 32]), b"n1-n1-n1-n1-n1-n1", b"n2-n2-n2-n2-n2-n2").unwrap();
+        let s2 = derive_session_v2(&device_priv, &client_pub, &[13u8; 32], &x25519_public(&[11u8; 32]), b"n1-n1-n1-n1-n1-n1", b"n2-n2-n2-n2-n2-n2").unwrap();
+        // Forward secrecy: a fresh ephemeral changes every key/mailbox.
+        assert_ne!(s1.root, s2.root);
+        assert_ne!(s1.mb_agent, s2.mb_agent);
+        // Epoch ratchet: seq 1..=100 epoch 0, 101.. epoch 1, keys differ
+        // per epoch and per direction.
+        assert_eq!(SessionState::epoch_for_seq(1), 0);
+        assert_eq!(SessionState::epoch_for_seq(100), 0);
+        assert_eq!(SessionState::epoch_for_seq(101), 1);
+        assert_eq!(s1.key_for("c2a", 1), s1.key_for("c2a", 100));
+        assert_ne!(s1.key_for("c2a", 100), s1.key_for("c2a", 101));
+        assert_ne!(s1.key_for("c2a", 1), s1.key_for("a2c", 1));
+        // Low-order ephemeral public key is rejected.
+        assert!(derive_session_v2(&device_priv, &client_pub, &[7u8; 32], &[0u8; 32], b"n1-n1-n1-n1-n1-n1", b"n2-n2-n2-n2-n2-n2").is_none());
+    }
+
+    #[test]
+    fn copy_missing_files_migrates_without_overwrite_or_delete() {
+        let base = std::env::temp_dir().join(format!(
+            "musedesk-mig-test-{}",
+            hex_encode(&random_vec(6))
+        ));
+        let old = base.join("2BDesk");
+        let new = base.join("MuseDesk");
+        std::fs::create_dir_all(old.join("sub")).unwrap();
+        std::fs::write(old.join("config.json"), b"{\"paired\":true}").unwrap();
+        std::fs::write(old.join("audit.log"), b"line\n").unwrap();
+        std::fs::write(old.join("sub").join("x.txt"), b"x").unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("agent.log"), b"new-log").unwrap();
+        copy_missing_files(&old, &new).unwrap();
+        assert_eq!(std::fs::read(new.join("config.json")).unwrap(), b"{\"paired\":true}");
+        assert_eq!(std::fs::read(new.join("sub").join("x.txt")).unwrap(), b"x");
+        assert_eq!(std::fs::read(new.join("agent.log")).unwrap(), b"new-log");
+        // Old tree untouched.
+        assert!(old.join("config.json").exists());
+        // Second run never overwrites a changed new config.
+        std::fs::write(new.join("config.json"), b"{\"paired\":\"new\"}").unwrap();
+        copy_missing_files(&old, &new).unwrap();
+        assert_eq!(std::fs::read(new.join("config.json")).unwrap(), b"{\"paired\":\"new\"}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

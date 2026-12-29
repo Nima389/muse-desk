@@ -6,3 +6,19 @@ client/run.sh
 *.log
 relay-token.txt
 client.json
+
+# Tauri app build output and JS dependencies
+tauri/src-tauri/target/
+tauri/src-tauri/gen/
+tauri/node_modules/
+
+# Auto-update staging area (downloaded zips, extracted updates, backups)
+updates/
+*.zip.part
+
+# Release signing keys must never be committed.
+# (Detached *.sig signature files ARE committable and intentionally not ignored.)
+*.key
+*.sec
+minisign.key
+signify.sec

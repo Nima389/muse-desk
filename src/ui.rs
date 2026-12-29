@@ -3,7 +3,7 @@
 // emergency stop, roots/projects and relay settings.
 use crate::crypto::*;
 use crate::json::{self, Value};
-use crate::state::{now_ms, Pairing, Project, Shared, Tier};
+use crate::state::{env_var, now_ms, ApprovalOutcome, Pairing, Project, Shared, Tier};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
@@ -13,8 +13,7 @@ static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 
 pub fn ui_port() -> u16 {
-    std::env::var("2BDESK_UI_PORT")
-        .ok()
+    env_var("MUSEDESK_UI_PORT", "2BDESK_UI_PORT")
         .and_then(|v| v.parse().ok())
         .unwrap_or(8765)
 }
@@ -46,6 +45,20 @@ pub fn start_ui_server(shared: Arc<Shared>) -> Result<u16, String> {
     }
     let listener = listener.ok_or_else(|| format!("پورت پنل محلی {} آزاد نیست", base_port))?;
     BOUND_PORT.store(bound_port, Ordering::SeqCst);
+    // Local trust boundary: the Tauri shell (same user) reads the panel
+    // token from the data dir to open the panel. The data dir is inside
+    // the user's profile; the token never leaves 127.0.0.1.
+    {
+        let token = shared.inner.lock().unwrap().ui_token.clone();
+        let path = shared.data_dir.join("ui-token.txt");
+        if std::fs::write(&path, &token).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             if let Ok(stream) = stream {
@@ -214,7 +227,10 @@ fn handle_connection(shared: Arc<Shared>, mut stream: std::net::TcpStream) {
     // Everything else needs the local token (constant-time compare).
     let token_ok = {
         let st = shared.inner.lock().unwrap();
-        match req.header("x-2bdesk-token") {
+        match req
+            .header("x-musedesk-token")
+            .or_else(|| req.header("x-2bdesk-token"))
+        {
             Some(provided) => {
                 let expected = st.ui_token.as_bytes();
                 let provided = provided.as_bytes();
@@ -248,7 +264,7 @@ fn handle_connection(shared: Arc<Shared>, mut stream: std::net::TcpStream) {
         let body = json::parse(&req.body).unwrap_or(Value::Obj(vec![]));
         let result = handle_post(&shared, &path_only, &body);
         match result {
-            Ok(()) => respond_json(&mut stream, 200, &ok_json()),
+            Ok(value) => respond_json(&mut stream, 200, &value),
             Err(msg) => respond_json(&mut stream, 400, &error_json(&msg)),
         }
         return;
@@ -258,6 +274,8 @@ fn handle_connection(shared: Arc<Shared>, mut stream: std::net::TcpStream) {
 }
 
 fn state_json(shared: &Arc<Shared>) -> Value {
+    // UI state computation enforces trust expiry first.
+    shared.enforce_trust_expiry();
     let st = shared.inner.lock().unwrap();
     let now = now_ms();
     let pairing = match &st.pairing {
@@ -282,6 +300,8 @@ fn state_json(shared: &Arc<Shared>) -> Value {
                 ("tier", Value::from(c.tier.as_str())),
                 ("paired_at", Value::from(c.paired_at)),
                 ("last_seen", Value::from(c.last_seen)),
+                ("proto_version", Value::from(c.proto_version)),
+                ("session_active", Value::from(c.session.is_some())),
             ])
         })
         .collect();
@@ -297,6 +317,23 @@ fn state_json(shared: &Arc<Shared>) -> Value {
                     "expires_in",
                     Value::from(p.expires_at.saturating_sub(now) / 1000),
                 ),
+                ("risk_score", Value::from(p.risk_score as u64)),
+                ("risk_level", Value::from(p.risk_level.clone())),
+                (
+                    "risk_reasons",
+                    Value::Arr(
+                        p.risk_reasons.iter().map(|r| Value::from(r.clone())).collect(),
+                    ),
+                ),
+                ("explanation_fa", Value::from(p.explanation_fa.clone())),
+                ("explanation_en", Value::from(p.explanation_en.clone())),
+                (
+                    "client_fingerprint",
+                    p.client_fingerprint
+                        .clone()
+                        .map(Value::from)
+                        .unwrap_or(Value::Null),
+                ),
             ])
         })
         .collect();
@@ -311,6 +348,7 @@ fn state_json(shared: &Arc<Shared>) -> Value {
                 ("url", Value::from(st.relay_url.clone())),
                 ("connected", Value::from(st.relay_connected)),
                 ("last_error", Value::from(st.relay_last_error.clone())),
+                ("preset", Value::from(st.relay_preset.clone())),
             ]),
         ),
         ("pairing", pairing),
@@ -343,6 +381,13 @@ fn state_json(shared: &Arc<Shared>) -> Value {
             },
         ),
         (
+            "trust_remaining_s",
+            Value::from(st.trust_until.saturating_sub(now) / 1000),
+        ),
+        ("trust_fallback", Value::from(st.trust_fallback.as_str())),
+        ("language", Value::from(st.language.clone())),
+        ("relay_preset", Value::from(st.relay_preset.clone())),
+        (
             "audit_tail",
             Value::Arr(
                 st.audit_tail
@@ -363,7 +408,7 @@ fn state_json(shared: &Arc<Shared>) -> Value {
     ])
 }
 
-fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), String> {
+fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, String> {
     match path {
         "/api/pair/start" => {
             let secret = random_vec(16);
@@ -375,15 +420,16 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
                     code,
                     expires_at: now_ms() + 10 * 60 * 1000,
                     cursor: 0,
+                    cursor_v2: 0,
                 });
             }
             shared.audit("local.pairing", "code-created", "کد جفت‌سازی ساخته شد");
-            Ok(())
+            Ok(ok_json())
         }
         "/api/pair/cancel" => {
             let mut st = shared.inner.lock().unwrap();
             st.pairing = None;
-            Ok(())
+            Ok(ok_json())
         }
         "/api/pause" => {
             let paused = body.get("paused").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -392,20 +438,95 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
             } else {
                 shared.resume();
             }
-            Ok(())
+            Ok(ok_json())
+        }
+        "/api/update/check" => {
+            // Panel-initiated update check (local user action).
+            crate::update::update_check().map_err(|(_, msg)| msg)
+        }
+        "/api/update/apply" => {
+            // Clicking Apply in the local panel IS the user confirmation;
+            // hash verification still happens inside update_apply.
+            shared.audit("local.update", "apply", "نصب به‌روزرسانی از پنل");
+            crate::update::update_apply(shared, body).map_err(|(_, msg)| msg)
         }
         "/api/trust" => {
-            let minutes = body.get("minutes").and_then(|v| v.as_u64()).unwrap_or(0);
+            // {minutes: N} custom window 1..=10080 (7 days); 0 cancels
+            // and immediately drops Trusted clients to the fallback tier.
+            let minutes = match body.get("minutes") {
+                None => 0,
+                Some(v) => v
+                    .as_u64()
+                    .ok_or("minutes باید عدد باشد")?,
+            };
+            if minutes > 10080 {
+                return Err("بازه اعتماد حداکثر ۱۰۰۸۰ دقیقه (۷ روز) است".into());
+            }
+            if minutes == 0 {
+                shared.end_trust("trust-cancelled");
+            } else {
+                {
+                    let mut st = shared.inner.lock().unwrap();
+                    st.trust_until = now_ms() + minutes * 60 * 1000;
+                }
+                shared.save();
+                shared.audit("local.trust", "set", &format!("{} دقیقه", minutes));
+            }
+            let (trust_until, remaining) = {
+                let st = shared.inner.lock().unwrap();
+                (
+                    st.trust_until,
+                    st.trust_until.saturating_sub(now_ms()) / 1000,
+                )
+            };
+            Ok(Value::obj(vec![
+                ("ok", Value::from(true)),
+                (
+                    "trust_until",
+                    if trust_until > 0 {
+                        Value::from(trust_until)
+                    } else {
+                        Value::Null
+                    },
+                ),
+                ("trust_remaining_s", Value::from(remaining)),
+            ]))
+        }
+        "/api/settings" => {
+            // {trust_fallback?: "observe"|"act", language?: "fa"|"en",
+            //  relay_preset?: "custom"|"deepnote"}
             {
                 let mut st = shared.inner.lock().unwrap();
-                st.trust_until = if minutes == 0 {
-                    0
-                } else {
-                    now_ms() + minutes.min(240) * 60 * 1000
-                };
+                if let Some(v) = body.get("trust_fallback") {
+                    match v.as_str() {
+                        Some("observe") => st.trust_fallback = Tier::Observe,
+                        Some("act") => st.trust_fallback = Tier::Act,
+                        _ => return Err("trust_fallback باید observe یا act باشد".into()),
+                    }
+                }
+                if let Some(v) = body.get("language") {
+                    match v.as_str() {
+                        Some("fa") => st.language = "fa".to_string(),
+                        Some("en") => st.language = "en".to_string(),
+                        _ => return Err("language باید fa یا en باشد".into()),
+                    }
+                }
+                if let Some(v) = body.get("relay_preset") {
+                    match v.as_str() {
+                        Some("custom") => st.relay_preset = "custom".to_string(),
+                        Some("deepnote") => st.relay_preset = "deepnote".to_string(),
+                        _ => return Err("relay_preset باید custom یا deepnote باشد".into()),
+                    }
+                }
             }
-            shared.audit("local.trust", "set", &format!("{} دقیقه", minutes));
-            Ok(())
+            shared.save();
+            let st = shared.inner.lock().unwrap();
+            Ok(Value::obj(vec![
+                ("ok", Value::from(true)),
+                ("trust_fallback", Value::from(st.trust_fallback.as_str())),
+                ("language", Value::from(st.language.clone())),
+                ("relay_preset", Value::from(st.relay_preset.clone())),
+            ]))
         }
         "/api/roots/add" => {
             let path = body.get("path").and_then(|v| v.as_str()).ok_or("مسیر لازم است")?;
@@ -421,7 +542,7 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
             }
             shared.save();
             shared.audit("local.roots", "added", path);
-            Ok(())
+            Ok(ok_json())
         }
         "/api/roots/remove" => {
             let path = body.get("path").and_then(|v| v.as_str()).ok_or("مسیر لازم است")?;
@@ -431,7 +552,7 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
             }
             shared.save();
             shared.audit("local.roots", "removed", path);
-            Ok(())
+            Ok(ok_json())
         }
         "/api/projects/add" => {
             let name = body.get("name").and_then(|v| v.as_str()).ok_or("نام لازم است")?;
@@ -459,7 +580,7 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
             }
             shared.save();
             shared.audit("local.projects", "added", &format!("{} -> {}", name, path));
-            Ok(())
+            Ok(ok_json())
         }
         "/api/projects/remove" => {
             let name = body.get("name").and_then(|v| v.as_str()).ok_or("نام لازم است")?;
@@ -469,7 +590,7 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
             }
             shared.save();
             shared.audit("local.projects", "removed", name);
-            Ok(())
+            Ok(ok_json())
         }
         "/api/relay" => {
             let url = body.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -477,8 +598,21 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
             if !url.is_empty() {
                 crate::net::relay_url_allowed(&url)?;
             }
+            let preset = body
+                .get("relay_preset")
+                .or_else(|| body.get("preset"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            if let Some(preset) = &preset {
+                if preset != "custom" && preset != "deepnote" {
+                    return Err("relay_preset باید custom یا deepnote باشد".into());
+                }
+            }
             {
                 let mut st = shared.inner.lock().unwrap();
+                if let Some(preset) = preset {
+                    st.relay_preset = preset;
+                }
                 st.relay_url = url.clone();
                 st.persisted_relay_url = url.clone();
                 if !token.is_empty() {
@@ -491,20 +625,42 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
             }
             shared.save();
             shared.audit("local.relay", "configured", &url);
-            Ok(())
+            Ok(ok_json())
         }
         _ => {
-            // /api/pending/{id}/approve|deny
+            // /api/pending/{id}/approve|deny|correction|decide
             // /api/clients/{fp}/revoke|tier
             let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
             if parts.len() == 4 && parts[0] == "api" && parts[1] == "pending" {
-                let approved = match parts[3] {
-                    "approve" => true,
-                    "deny" => false,
+                // Backward compatible: /approve and /deny with no body,
+                // plus /correction and /decide with
+                // {decision: "approve"|"deny"|"correction", feedback}.
+                // A body decision wins over the path suffix.
+                let decision = body
+                    .get("decision")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(parts[3]);
+                let outcome = match decision {
+                    "approve" | "approved" => ApprovalOutcome::Approved,
+                    "deny" | "denied" => ApprovalOutcome::Denied,
+                    "correction" => {
+                        let feedback = body
+                            .get("feedback")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if feedback.trim().is_empty() {
+                            return Err("برای اصلاح، متن بازخورد لازم است".into());
+                        }
+                        if feedback.chars().count() > 4000 {
+                            return Err("متن بازخورد بیش از حد طولانی است".into());
+                        }
+                        ApprovalOutcome::Correction(feedback)
+                    }
                     _ => return Err("مسیر نامعتبر".into()),
                 };
-                if shared.resolve_pending(parts[2], approved) {
-                    Ok(())
+                if shared.resolve_pending(parts[2], outcome) {
+                    Ok(ok_json())
                 } else {
                     Err("درخواست پیدا نشد یا منقضی شده است".into())
                 }
@@ -522,7 +678,7 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
                         if removed {
                             shared.save();
                             shared.audit("local.clients", "revoked", fingerprint);
-                            Ok(())
+                            Ok(ok_json())
                         } else {
                             Err("دستگاه پیدا نشد".into())
                         }
@@ -541,7 +697,7 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<(), Str
                         if found {
                             shared.save();
                             shared.audit("local.clients", "tier", &format!("{} -> {}", fingerprint, tier.as_str()));
-                            Ok(())
+                            Ok(ok_json())
                         } else {
                             Err("دستگاه پیدا نشد".into())
                         }

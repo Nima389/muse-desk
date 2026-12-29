@@ -3,47 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Muse Desk — پنل کنترل محلی</title>
+<title>Muse Desk</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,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">
 <style>
   :root{
-    --bg:#0e1014; --bg2:#12151c; --card:#171b23; --card2:#1c212c;
-    --border:#262d3b; --border-soft:#202633;
-    --text:#e8ebf1; --muted:#9aa4b5; --faint:#6b7588;
-    --green:#2fbf71; --green-bg:rgba(47,191,113,.13);
-    --red:#e5484d; --red-dark:#c62f35; --red-bg:rgba(229,72,77,.13);
-    --amber:#f0a832; --amber-bg:rgba(240,168,50,.12);
-    --blue:#4c8dff; --blue-bg:rgba(76,141,255,.12);
-    --gray-bg:rgba(154,164,181,.12);
+    --bg:#16130f; --bg2:#1c1915; --card:#211d18; --card2:#29241e;
+    --border:#3a332a; --border-soft:#2e2921;
+    --text:#f3ead9; --muted:#c4b8a3; --faint:#93876f;
+    --accent:#c75b26; --accent-bright:#e07a3f; --accent-bg:rgba(199,91,38,.16);
+    --green:#3fae6a; --green-bg:rgba(63,174,106,.14);
+    --red:#e0483e; --red-dark:#b9332b; --red-bg:rgba(224,72,62,.14);
+    --amber:#e0a832; --amber-bg:rgba(224,168,50,.13);
+    --orange:#e07a2e; --orange-bg:rgba(224,122,46,.15);
+    --blue:#7d9fc4; --blue-bg:rgba(125,159,196,.14);
+    --gray-bg:rgba(196,184,163,.12);
     --radius:14px;
-    --shadow:0 10px 30px rgba(0,0,0,.35);
+    --shadow:0 10px 30px rgba(0,0,0,.4);
   }
   *{box-sizing:border-box}
   html{color-scheme:dark}
   body{
-    margin:0; background:radial-gradient(1100px 500px at 50% -10%,#182030 0%,var(--bg) 55%);
+    margin:0; background:radial-gradient(1100px 500px at 50% -10%,#2a2118 0%,var(--bg) 55%);
     color:var(--text);
     font-family:Vazirmatn,Tahoma,system-ui,-apple-system,"Segoe UI",sans-serif;
     font-size:15px; line-height:1.75; min-height:100vh;
   }
   .wrap{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
   h1,h2,h3{margin:0;font-weight:700}
-  button,input,select{font:inherit;color:inherit}
+  button,input,select,textarea{font:inherit;color:inherit}
   button{cursor:pointer}
   button:disabled{cursor:not-allowed;opacity:.55}
-  :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+  :focus-visible{outline:2px solid var(--accent-bright);outline-offset:2px}
   .mono{font-family:ui-monospace,"Cascadia Mono",Consolas,"Courier New",monospace}
   .ltr{direction:ltr;unicode-bidi:embed}
   .muted{color:var(--muted)} .faint{color:var(--faint)} .small{font-size:13px}
 
   /* ---------- top bar ---------- */
   .topbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
-  .logo{
-    width:42px;height:42px;border-radius:11px;flex:0 0 auto;
-    background:linear-gradient(145deg,#2b3550,#161c2a);
-    border:1px solid var(--border);
-    display:flex;align-items:center;justify-content:center;
-    font-weight:800;font-size:16px;letter-spacing:.5px;color:#cfe0ff;
-  }
+  .logo{width:44px;height:44px;flex:0 0 auto}
   .topbar .titles{flex:1 1 auto;min-width:180px}
   .topbar h1{font-size:20px;line-height:1.4}
   .topbar .sub{color:var(--muted);font-size:13px}
@@ -53,13 +50,16 @@
     border-radius:999px;padding:4px 12px;font-size:13px;color:var(--muted);
   }
   .dot{width:9px;height:9px;border-radius:50%;background:var(--faint);flex:0 0 auto}
-  .dot.on{background:var(--green);box-shadow:0 0 8px rgba(47,191,113,.8)}
-  .dot.off{background:var(--red);box-shadow:0 0 8px rgba(229,72,77,.7)}
+  .dot.on{background:var(--green);box-shadow:0 0 8px rgba(63,174,106,.8)}
+  .dot.off{background:var(--red);box-shadow:0 0 8px rgba(224,72,62,.7)}
+  .lang-switch{display:inline-flex;border:1px solid var(--border);border-radius:999px;overflow:hidden;background:var(--card)}
+  .lang-switch button{border:none;background:transparent;color:var(--muted);padding:4px 14px;font-size:13px;font-weight:700}
+  .lang-switch button.active{background:var(--accent);color:#fff7ec}
 
   /* ---------- network banner ---------- */
   #netBanner{
     display:none;align-items:center;gap:10px;
-    background:var(--amber-bg);border:1px solid rgba(240,168,50,.45);
+    background:var(--amber-bg);border:1px solid rgba(224,168,50,.45);
     color:#ffd9a0;border-radius:var(--radius);
     padding:10px 14px;margin-bottom:14px;font-size:14px;
   }
@@ -68,7 +68,7 @@
   /* ---------- status banner ---------- */
   .status{
     border-radius:18px;border:1px solid var(--border);
-    padding:22px;box-shadow:var(--shadow);margin-bottom:18px;
+    padding:22px;box-shadow:var(--shadow);margin-bottom:16px;
     display:flex;align-items:center;gap:20px;flex-wrap:wrap;
     background:linear-gradient(160deg,var(--card2),var(--card));
     transition:border-color .3s,background .3s;
@@ -81,30 +81,47 @@
   .status .texts{flex:1 1 260px;min-width:220px}
   .status h2{font-size:25px;line-height:1.45}
   .status p{margin:2px 0 0;color:var(--muted)}
-  .status.active{border-color:rgba(47,191,113,.55);background:linear-gradient(160deg,rgba(47,191,113,.16),var(--card))}
-  .status.active .icon{background:var(--green-bg);color:var(--green);border-color:rgba(47,191,113,.5)}
-  .status.active h2{color:#7fe3ae}
-  .status.paused{border-color:rgba(229,72,77,.6);background:linear-gradient(160deg,rgba(229,72,77,.17),var(--card))}
-  .status.paused .icon{background:var(--red-bg);color:var(--red);border-color:rgba(229,72,77,.55)}
-  .status.paused h2{color:#ff9a9e}
+  .status.active{border-color:rgba(63,174,106,.55);background:linear-gradient(160deg,rgba(63,174,106,.16),var(--card))}
+  .status.active .icon{background:var(--green-bg);color:var(--green);border-color:rgba(63,174,106,.5)}
+  .status.active h2{color:#8fe0b2}
+  .status.paused{border-color:rgba(224,72,62,.6);background:linear-gradient(160deg,rgba(224,72,62,.17),var(--card))}
+  .status.paused .icon{background:var(--red-bg);color:var(--red);border-color:rgba(224,72,62,.55)}
+  .status.paused h2{color:#ff9a94}
   .btn-emergency{
     flex:0 0 auto;border:none;border-radius:14px;
-    background:linear-gradient(180deg,#f05257,var(--red-dark));
+    background:linear-gradient(180deg,#e8544a,var(--red-dark));
     color:#fff;font-size:18px;font-weight:800;
-    padding:16px 30px;box-shadow:0 8px 22px rgba(229,72,77,.35);
+    padding:16px 30px;box-shadow:0 8px 22px rgba(224,72,62,.35);
   }
   .btn-emergency:hover:not(:disabled){filter:brightness(1.1)}
-  .btn-emergency.resume{background:linear-gradient(180deg,#35c97c,#1f9d5c);box-shadow:0 8px 22px rgba(47,191,113,.3)}
+  .btn-emergency.resume{background:linear-gradient(180deg,#45bb74,#2b8f52);box-shadow:0 8px 22px rgba(63,174,106,.3)}
+
+  /* ---------- tabs ---------- */
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;border-bottom:1px solid var(--border-soft);padding-bottom:0}
+  .tabs button{
+    border:1px solid transparent;border-bottom:none;background:transparent;color:var(--muted);
+    border-radius:11px 11px 0 0;padding:10px 18px;font-weight:700;font-size:15px;
+    display:inline-flex;align-items:center;gap:8px;position:relative;top:1px;
+  }
+  .tabs button:hover{color:var(--text)}
+  .tabs button.active{background:var(--card);border-color:var(--border-soft);color:var(--text);box-shadow:inset 0 3px 0 var(--accent)}
+  .tab-badge{
+    font-size:12px;font-weight:800;border-radius:999px;padding:0 9px;line-height:1.7;
+    background:var(--amber);color:#231600;
+  }
+  .tab-panel{display:none}
+  .tab-panel.active{display:block}
 
   /* ---------- cards & grid ---------- */
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
   .card{
     background:var(--card);border:1px solid var(--border-soft);
     border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);
-    min-width:0;
+    min-width:0;margin-bottom:16px;
   }
+  .grid .card{margin-bottom:0}
   .card.span2{grid-column:1/-1}
-  .card > h3{font-size:16.5px;display:flex;align-items:center;gap:9px;margin-bottom:6px}
+  .card > h3{font-size:16.5px;display:flex;align-items:center;gap:9px;margin-bottom:6px;flex-wrap:wrap}
   .card > h3 .badge{
     font-size:12px;font-weight:700;border-radius:999px;padding:1px 10px;
     background:var(--gray-bg);color:var(--muted);
@@ -115,19 +132,19 @@
     .status{padding:18px}
     .status h2{font-size:21px}
     .btn-emergency{width:100%}
+    .tabs button{padding:9px 12px;font-size:14px}
   }
 
-  /* ---------- pending (most prominent) ---------- */
-  #pendingCard{margin-bottom:16px}
+  /* ---------- pending approvals ---------- */
   #pendingCard.has-pending{
     border:2px solid var(--amber);
-    background:linear-gradient(165deg,rgba(240,168,50,.14),var(--card) 60%);
-    box-shadow:0 0 0 4px rgba(240,168,50,.12),var(--shadow);
+    background:linear-gradient(165deg,rgba(224,168,50,.13),var(--card) 60%);
+    box-shadow:0 0 0 4px rgba(224,168,50,.12),var(--shadow);
   }
   #pendingCard.has-pending > h3{color:#ffd9a0;font-size:18px}
   #pendingCard.has-pending > h3 .badge{background:var(--amber);color:#231600}
   .pending-item{
-    background:var(--card2);border:1px solid rgba(240,168,50,.4);
+    background:var(--card2);border:1px solid rgba(224,168,50,.4);
     border-radius:12px;padding:14px 16px;margin-top:12px;
   }
   .pending-item .summary{font-size:16.5px;font-weight:700;line-height:1.8;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto}
@@ -137,48 +154,79 @@
     border:1px solid var(--border);border-radius:999px;padding:2px 11px;color:var(--muted);
     background:rgba(0,0,0,.2);
   }
-  .chip.countdown{color:#ffd9a0;border-color:rgba(240,168,50,.5);font-weight:700}
-  .chip.countdown.urgent{color:#ff9a9e;border-color:rgba(229,72,77,.6)}
+  .chip.countdown{color:#ffd9a0;border-color:rgba(224,168,50,.5);font-weight:700}
+  .chip.countdown.urgent{color:#ff9a94;border-color:rgba(224,72,62,.6)}
   .pending-actions{display:flex;gap:10px;flex-wrap:wrap}
-  .pending-actions button{flex:1 1 140px;padding:12px;font-size:16px;font-weight:800;border-radius:11px;border:none}
-  .btn-approve{background:linear-gradient(180deg,#35c97c,#1f9d5c);color:#fff}
-  .btn-deny{background:transparent;color:#ff9a9e;border:1.5px solid rgba(229,72,77,.65) !important}
-  .btn-approve:hover:not(:disabled),.btn-deny:hover:not(:disabled){filter:brightness(1.12)}
+  .pending-actions button{flex:1 1 130px;padding:12px;font-size:16px;font-weight:800;border-radius:11px;border:none}
+  .btn-approve{background:linear-gradient(180deg,#45bb74,#2b8f52);color:#fff}
+  .btn-deny{background:transparent;color:#ff9a94;border:1.5px solid rgba(224,72,62,.65) !important}
+  .btn-correct{background:transparent;color:#ffd9a0;border:1.5px solid rgba(224,168,50,.65) !important}
+  .btn-approve:hover:not(:disabled),.btn-deny:hover:not(:disabled),.btn-correct:hover:not(:disabled){filter:brightness(1.12)}
   .calm{color:var(--muted);display:flex;align-items:center;gap:9px;padding:6px 0 2px}
   .calm .tick{color:var(--green);font-size:17px}
+
+  /* risk */
+  .risk{border:1px solid var(--border-soft);border-radius:11px;padding:11px 14px;margin:10px 0;background:rgba(0,0,0,.18)}
+  .risk-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-weight:800}
+  .risk-score{font-size:20px;line-height:1.2}
+  .risk-bar{flex:1 1 140px;height:10px;border-radius:999px;background:rgba(0,0,0,.35);overflow:hidden}
+  .risk-bar > div{height:100%;border-radius:999px;transition:width .4s}
+  .risk-band-green{color:#8fe0b2}.risk-band-green .risk-bar > div{background:var(--green)}
+  .risk-band-amber{color:#ffd9a0}.risk-band-amber .risk-bar > div{background:var(--amber)}
+  .risk-band-orange{color:#ffb27d}.risk-band-orange .risk-bar > div{background:var(--orange)}
+  .risk-band-red{color:#ff9a94}.risk-band-red .risk-bar > div{background:var(--red)}
+  .risk-level{font-size:12.5px;border:1px solid currentColor;border-radius:999px;padding:1px 11px}
+  .risk-reasons{margin:8px 0 0;padding-inline-start:20px;color:var(--muted);font-size:13.5px}
+  .explanation{
+    margin-top:10px;border-inline-start:3px solid var(--accent);
+    background:var(--accent-bg);border-radius:0 10px 10px 0;
+    padding:10px 14px;white-space:pre-wrap;word-break:break-word;
+  }
+  [dir="ltr"] .explanation{border-radius:10px 0 0 10px}
+  .correction-box{margin-top:12px}
+  .correction-box textarea{
+    width:100%;min-height:84px;resize:vertical;
+    background:#171410;border:1px solid var(--border);border-radius:10px;padding:10px 13px;
+  }
+  .correction-box textarea:focus{border-color:var(--accent-bright);outline:none;box-shadow:0 0 0 3px var(--accent-bg)}
 
   /* ---------- generic controls ---------- */
   .btn{
     border:1px solid var(--border);background:var(--card2);color:var(--text);
     border-radius:10px;padding:9px 18px;font-weight:700;
   }
-  .btn:hover:not(:disabled){border-color:#39445c;background:#222938}
-  .btn.primary{background:linear-gradient(180deg,#5b97ff,#3a74e0);border-color:transparent;color:#fff}
-  .btn.primary:hover:not(:disabled){filter:brightness(1.1);background:linear-gradient(180deg,#5b97ff,#3a74e0)}
-  .btn.danger{background:transparent;color:#ff9a9e;border-color:rgba(229,72,77,.55)}
+  .btn:hover:not(:disabled){border-color:#554a3a;background:#322b22}
+  .btn.primary{background:linear-gradient(180deg,var(--accent-bright),var(--accent));border-color:transparent;color:#fff7ec}
+  .btn.primary:hover:not(:disabled){filter:brightness(1.1);background:linear-gradient(180deg,var(--accent-bright),var(--accent))}
+  .btn.danger{background:transparent;color:#ff9a94;border-color:rgba(224,72,62,.55)}
   .btn.danger:hover:not(:disabled){background:var(--red-bg);border-color:var(--red)}
   .btn.small-btn{padding:5px 13px;font-size:13.5px;border-radius:8px}
   .btn-row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
-  input[type="text"],input[type="password"],select{
-    background:#10131a;border:1px solid var(--border);border-radius:10px;
+  input[type="text"],input[type="password"],input[type="number"],select,textarea{
+    background:#171410;border:1px solid var(--border);border-radius:10px;
     padding:10px 13px;min-width:0;
   }
-  input::placeholder{color:var(--faint)}
-  input:focus,select:focus{border-color:var(--blue);outline:none;box-shadow:0 0 0 3px var(--blue-bg)}
+  input::placeholder,textarea::placeholder{color:var(--faint)}
+  input:focus,select:focus{border-color:var(--accent-bright);outline:none;box-shadow:0 0 0 3px var(--accent-bg)}
   .field{display:flex;flex-direction:column;gap:5px;margin-bottom:11px}
   .field label{font-size:13.5px;color:var(--muted);font-weight:700}
   .add-row{display:flex;gap:9px;flex-wrap:wrap;margin-top:13px}
   .add-row input{flex:1 1 180px}
   .empty{color:var(--faint);font-size:14px;padding:8px 0}
+  .warn-badge{
+    display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;
+    border-radius:999px;padding:2px 12px;
+    background:var(--amber-bg);color:#ffd9a0;border:1px solid rgba(224,168,50,.55);
+  }
 
   /* ---------- pairing ---------- */
   .pair-code-box{
-    text-align:center;background:#10131a;border:1.5px dashed rgba(76,141,255,.55);
+    text-align:center;background:#171410;border:1.5px dashed rgba(224,122,63,.55);
     border-radius:14px;padding:18px 12px 14px;margin-bottom:13px;
   }
   .pair-code{
     font-size:clamp(30px,7vw,44px);font-weight:800;letter-spacing:6px;
-    direction:ltr;color:#cfe0ff;line-height:1.3;word-break:break-all;
+    direction:ltr;color:#f6dfc2;line-height:1.3;word-break:break-all;
   }
   .pair-code-box .countdown-line{color:#ffd9a0;font-weight:700;margin-top:6px}
 
@@ -187,7 +235,31 @@
     border-radius:11px;padding:11px 14px;margin-bottom:13px;font-weight:700;
     background:var(--gray-bg);color:var(--muted);border:1px solid var(--border-soft);
   }
-  .trust-status.on{background:var(--green-bg);color:#7fe3ae;border-color:rgba(47,191,113,.45)}
+  .trust-status.on{background:var(--green-bg);color:#8fe0b2;border-color:rgba(63,174,106,.45)}
+  .trust-countdown{font-size:19px;font-weight:800}
+
+  /* ---------- modal ---------- */
+  .modal-backdrop{
+    position:fixed;inset:0;z-index:60;background:rgba(8,6,4,.72);
+    display:none;align-items:center;justify-content:center;padding:16px;
+  }
+  .modal-backdrop.show{display:flex}
+  .modal{
+    background:var(--card);border:1px solid var(--border);border-radius:18px;
+    box-shadow:var(--shadow);max-width:520px;width:100%;padding:24px;
+    max-height:calc(100vh - 32px);overflow:auto;
+  }
+  .modal h2{font-size:20px;margin-bottom:6px}
+  .modal .desc{color:var(--muted);font-size:13.5px;margin:0 0 16px}
+  .preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:9px;margin-bottom:16px}
+  .preset-grid button{
+    border:1.5px solid var(--border);background:var(--card2);color:var(--text);
+    border-radius:11px;padding:12px 6px;font-weight:800;
+  }
+  .preset-grid button.selected{border-color:var(--accent-bright);background:var(--accent-bg);color:#ffd9b8}
+  .custom-row{display:flex;gap:9px;flex-wrap:wrap;align-items:flex-end;margin-bottom:18px}
+  .custom-row .field{margin-bottom:0}
+  .custom-row input{width:120px}
 
   /* ---------- lists (clients / roots / projects) ---------- */
   .list{display:flex;flex-direction:column;gap:10px}
@@ -197,7 +269,7 @@
     border-radius:11px;padding:11px 14px;
   }
   .row-item .grow{flex:1 1 200px;min-width:0}
-  .row-item .name{font-weight:700}
+  .row-item .name{font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .row-item .path{color:var(--muted);font-size:13.5px;word-break:break-all}
   .tier-legend{
     display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:9px;margin-bottom:14px;
@@ -208,29 +280,37 @@
   }
   .tier-legend b{color:var(--text)}
   .tier-badge{font-size:12px;font-weight:800;border-radius:999px;padding:2px 11px}
-  .tier-observe{background:var(--blue-bg);color:#9dc2ff}
+  .tier-observe{background:var(--blue-bg);color:#b8d2ee}
   .tier-act{background:var(--amber-bg);color:#ffd9a0}
-  .tier-trusted{background:var(--green-bg);color:#7fe3ae}
+  .tier-trusted{background:var(--green-bg);color:#8fe0b2}
 
-  /* ---------- relay ---------- */
+  /* ---------- relay / settings ---------- */
   .relay-status{display:flex;align-items:center;gap:9px;font-weight:700;margin-bottom:13px;flex-wrap:wrap}
   .relay-error{
-    color:#ff9a9e;background:var(--red-bg);border:1px solid rgba(229,72,77,.4);
+    color:#ff9a94;background:var(--red-bg);border:1px solid rgba(224,72,62,.4);
     border-radius:10px;padding:8px 12px;font-size:13px;margin:-4px 0 13px;word-break:break-all;
   }
+  .guide{
+    border:1px solid var(--border-soft);background:rgba(0,0,0,.18);
+    border-radius:11px;padding:11px 14px;color:var(--muted);font-size:13.5px;margin-bottom:14px;
+  }
+  .update-result{margin-top:12px;font-weight:700}
+  .update-result.ok{color:#8fe0b2}
+  .update-result.err{color:#ff9a94}
+  .update-result.avail{color:#ffd9a0}
 
   /* ---------- audit table ---------- */
   .table-wrap{overflow-x:auto;border:1px solid var(--border-soft);border-radius:11px}
   table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
-  th,td{padding:9px 12px;text-align:right;vertical-align:top;border-bottom:1px solid var(--border-soft)}
+  th,td{padding:9px 12px;text-align:start;vertical-align:top;border-bottom:1px solid var(--border-soft)}
   th{background:rgba(0,0,0,.25);color:var(--muted);font-weight:700;white-space:nowrap}
   tbody tr:last-child td{border-bottom:none}
   tbody tr:hover{background:rgba(255,255,255,.02)}
   td.time{white-space:nowrap;color:var(--muted)}
   td.detail{color:var(--muted);word-break:break-word}
   .decision{font-size:12px;font-weight:800;border-radius:999px;padding:2px 10px;white-space:nowrap}
-  .decision.ok{background:var(--green-bg);color:#7fe3ae}
-  .decision.no{background:var(--red-bg);color:#ff9a9e}
+  .decision.ok{background:var(--green-bg);color:#8fe0b2}
+  .decision.no{background:var(--red-bg);color:#ff9a94}
   .decision.wait{background:var(--amber-bg);color:#ffd9a0}
   .decision.other{background:var(--gray-bg);color:var(--muted)}
 
@@ -238,19 +318,19 @@
 
   /* ---------- toasts ---------- */
   #toasts{
-    position:fixed;bottom:18px;inset-inline:0;z-index:50;
+    position:fixed;bottom:18px;inset-inline:0;z-index:70;
     display:flex;flex-direction:column;align-items:center;gap:9px;
     pointer-events:none;padding:0 14px;
   }
   .toast{
     pointer-events:auto;max-width:560px;width:100%;
-    background:#222938;border:1px solid var(--border);color:var(--text);
+    background:#322b22;border:1px solid var(--border);color:var(--text);
     border-radius:12px;padding:12px 16px;box-shadow:var(--shadow);
     font-size:14.5px;font-weight:600;text-align:center;
     animation:toast-in .25s ease;
   }
-  .toast.error{border-color:rgba(229,72,77,.65);background:#2c1d22;color:#ffc4c7}
-  .toast.success{border-color:rgba(47,191,113,.6);background:#17271e;color:#b9f2d2}
+  .toast.error{border-color:rgba(224,72,62,.65);background:#33201d;color:#ffc9c5}
+  .toast.success{border-color:rgba(63,174,106,.6);background:#1d2b20;color:#b9f2d2}
   @keyframes toast-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 </style>
 </head>
@@ -258,130 +338,234 @@
 <div class="wrap">
 
   <header class="topbar">
-    <div class="logo ltr">2B</div>
+    <!-- Exact created icon (assets/icon.png), embedded for offline use. -->
+    <img class="logo" src="data:image/png;base64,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" alt="Muse Desk">
     <div class="titles">
-      <h1>Muse Desk — پنل کنترل محلی</h1>
-      <div class="sub" id="deviceLine">در حال اتصال به agent محلی…</div>
+      <h1 data-i18n="appTitle">Muse Desk — پنل کنترل محلی</h1>
+      <div class="sub" id="deviceLine" data-i18n="connecting">در حال اتصال به agent محلی…</div>
     </div>
-    <span class="pill" id="relayPill"><span class="dot" id="relayDot"></span><span id="relayPillText">relay: نامشخص</span></span>
+    <span class="pill" id="relayPill"><span class="dot" id="relayDot"></span><span id="relayPillText"></span></span>
     <span class="pill ltr mono" id="versionPill" hidden></span>
+    <span class="lang-switch" role="group" aria-label="Language / زبان">
+      <button type="button" data-lang="fa">فارسی</button>
+      <button type="button" data-lang="en">English</button>
+    </span>
   </header>
 
   <div id="netBanner" role="alert"><span>⚠</span><span id="netBannerText"></span></div>
 
-  <!-- وضعیت کلی + توقف اضطراری -->
+  <!-- وضعیت کلی + توقف اضطراری (همیشه قابل مشاهده) -->
   <section class="status" id="statusBanner" aria-live="polite">
     <div class="icon" id="statusIcon">…</div>
     <div class="texts">
-      <h2 id="statusTitle">در حال بررسی وضعیت…</h2>
-      <p id="statusSub">لحظه‌ای صبر کنید.</p>
+      <h2 id="statusTitle" data-i18n="statusCheckingTitle">در حال بررسی وضعیت…</h2>
+      <p id="statusSub" data-i18n="statusCheckingSub">لحظه‌ای صبر کنید.</p>
     </div>
-    <button class="btn-emergency" id="pauseBtn" disabled>توقف اضطراری</button>
+    <button class="btn-emergency" id="pauseBtn" disabled data-i18n="emergencyStop">توقف اضطراری</button>
   </section>
 
-  <!-- درخواست‌های در انتظار تأیید -->
-  <section class="card" id="pendingCard">
-    <h3>🛡 درخواست‌های در انتظار تأیید <span class="badge" id="pendingBadge" hidden></span></h3>
-    <p class="desc">اقدام‌های حساس فقط با تأیید شما اجرا می‌شوند. اگر درخواستی را نمی‌شناسید، ردش کنید.</p>
-    <div id="pendingList"><div class="calm"><span class="tick">✓</span> درخواستی در انتظار تأیید نیست.</div></div>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="dashboard" aria-selected="true">
+      <span data-i18n="tabDashboard">داشبورد/تأییدها</span>
+      <span class="tab-badge" id="pendingTabBadge" hidden></span>
+    </button>
+    <button type="button" role="tab" data-tab="devices" aria-selected="false">
+      <span data-i18n="tabDevices">دستگاه‌ها و اعتماد</span>
+    </button>
+    <button type="button" role="tab" data-tab="files" aria-selected="false">
+      <span data-i18n="tabFiles">فایل‌ها و پروژه‌ها</span>
+    </button>
+    <button type="button" role="tab" data-tab="history" aria-selected="false">
+      <span data-i18n="tabHistory">تاریخچه</span>
+    </button>
+    <button type="button" role="tab" data-tab="settings" aria-selected="false">
+      <span data-i18n="tabSettings">تنظیمات</span>
+    </button>
+  </nav>
+
+  <!-- ===== داشبورد/تأییدها ===== -->
+  <section class="tab-panel active" id="panel-dashboard" role="tabpanel">
+    <section class="card" id="pendingCard">
+      <h3>🛡 <span data-i18n="pendingTitle">درخواست‌های در انتظار تأیید</span> <span class="badge" id="pendingBadge" hidden></span></h3>
+      <p class="desc" data-i18n="pendingDesc">اقدام‌های حساس فقط با تأیید شما اجرا می‌شوند. اگر درخواستی را نمی‌شناسید، ردش کنید.</p>
+      <div id="pendingList"></div>
+    </section>
+
+    <section class="card" id="trustSummaryCard">
+      <h3>⏱ <span data-i18n="trustTitle">اعتماد موقت</span></h3>
+      <div id="trustSummaryBody"></div>
+    </section>
   </section>
 
-  <main class="grid">
+  <!-- ===== دستگاه‌ها و اعتماد ===== -->
+  <section class="tab-panel" id="panel-devices" role="tabpanel">
+    <div class="grid">
+      <section class="card" id="pairingCard">
+        <h3>🔗 <span data-i18n="pairingTitle">جفت‌سازی دستگاه جدید</span></h3>
+        <p class="desc" data-i18n="pairingDesc">کد جفت‌سازی را فقط به Muse بدهید و به هیچ‌کس دیگری ندهید. هر کد ۱۰ دقیقه اعتبار دارد و فقط یک بار قابل استفاده است.</p>
+        <div id="pairingBody"></div>
+      </section>
 
-    <!-- جفت‌سازی -->
-    <section class="card" id="pairingCard">
-      <h3>🔗 جفت‌سازی دستگاه جدید</h3>
-      <p class="desc">کد جفت‌سازی را <b>فقط به Muse</b> بدهید و به هیچ‌کس دیگری ندهید. هر کد ۱۰ دقیقه اعتبار دارد و فقط یک بار قابل استفاده است.</p>
-      <div id="pairingBody"></div>
-    </section>
+      <section class="card" id="trustCard">
+        <h3>⏱ <span data-i18n="trustTitle">اعتماد موقت</span></h3>
+        <p class="desc" data-i18n="trustDesc">در مدت اعتماد موقت، دستگاه‌های سطح «مورد اعتماد» بدون تأیید تکی برای هر اقدام کار می‌کنند. هر وقت خواستید لغوش کنید.</p>
+        <div id="trustBody"></div>
+      </section>
 
-    <!-- اعتماد موقت -->
-    <section class="card" id="trustCard">
-      <h3>⏱ اعتماد موقت</h3>
-      <p class="desc">در مدت اعتماد موقت، دستگاه‌های سطح «مورد اعتماد» بدون تأیید تکی برای هر اقدام کار می‌کنند. هر وقت خواستید لغوش کنید.</p>
-      <div class="trust-status" id="trustStatus">اعتماد موقت فعال نیست.</div>
-      <div class="btn-row">
-        <button class="btn" data-trust="15">۱۵ دقیقه</button>
-        <button class="btn" data-trust="30">۳۰ دقیقه</button>
-        <button class="btn" data-trust="60">۶۰ دقیقه</button>
-        <button class="btn danger" data-trust="0">لغو اعتماد</button>
-      </div>
-    </section>
+      <section class="card span2" id="clientsCard">
+        <h3>💻 <span data-i18n="clientsTitle">دستگاه‌های جفت‌شده</span> <span class="badge" id="clientsBadge" hidden></span></h3>
+        <div class="tier-legend" id="tierLegend"></div>
+        <div class="list" id="clientsList"></div>
+      </section>
+    </div>
+  </section>
 
-    <!-- دستگاه‌های جفت‌شده -->
-    <section class="card span2" id="clientsCard">
-      <h3>💻 دستگاه‌های جفت‌شده <span class="badge" id="clientsBadge" hidden></span></h3>
-      <div class="tier-legend">
-        <div><b>فقط مشاهده</b> <span class="mono ltr">(observe)</span><br>فقط خواندن و دیدن؛ هیچ تغییری نمی‌دهد.</div>
-        <div><b>اقدام‌های روزمره</b> <span class="mono ltr">(act)</span><br>کارهای عادی را انجام می‌دهد؛ اقدام‌های خطرناک تأیید شما را می‌خواهد.</div>
-        <div><b>مورد اعتماد</b> <span class="mono ltr">(trusted)</span><br>بدون تأیید تکی، تا پایان مهلت اعتماد موقت.</div>
-      </div>
-      <div class="list" id="clientsList"><div class="empty">هنوز دستگاهی جفت نشده است.</div></div>
-    </section>
+  <!-- ===== فایل‌ها و پروژه‌ها ===== -->
+  <section class="tab-panel" id="panel-files" role="tabpanel">
+    <div class="grid">
+      <section class="card" id="rootsCard">
+        <h3>📁 <span data-i18n="rootsTitle">پوشه‌های مجاز</span></h3>
+        <p class="desc" data-i18n="rootsDesc">Muse فقط به این پوشه‌ها (و زیرپوشه‌هایشان) دسترسی دارد.</p>
+        <div class="list" id="rootsList"></div>
+        <form class="add-row" id="rootAddForm">
+          <input type="text" id="rootPathInput" class="ltr mono" placeholder="C:\Users\you\Projects" autocomplete="off" spellcheck="false" data-i18n-aria="rootPathLabel">
+          <button class="btn primary" type="submit" data-i18n="addRoot">افزودن پوشه</button>
+        </form>
+      </section>
 
-    <!-- پوشه‌های مجاز -->
-    <section class="card" id="rootsCard">
-      <h3>📁 پوشه‌های مجاز</h3>
-      <p class="desc">Muse فقط به این پوشه‌ها (و زیرپوشه‌هایشان) دسترسی دارد.</p>
-      <div class="list" id="rootsList"><div class="empty">پوشه‌ای مجاز نشده است.</div></div>
-      <form class="add-row" id="rootAddForm">
-        <input type="text" id="rootPathInput" class="ltr mono" placeholder="C:\Users\you\Projects" autocomplete="off" spellcheck="false" aria-label="مسیر پوشه">
-        <button class="btn primary" type="submit">افزودن پوشه</button>
-      </form>
-    </section>
+      <section class="card" id="projectsCard">
+        <h3>🗂 <span data-i18n="projectsTitle">پروژه‌ها</span></h3>
+        <p class="desc" data-i18n="projectsDesc">پروژه‌های شناخته‌شده برای دسترسی سریع Muse.</p>
+        <div class="list" id="projectsList"></div>
+        <form id="projectAddForm">
+          <div class="field">
+            <label for="projectNameInput" data-i18n="projectName">نام پروژه</label>
+            <input type="text" id="projectNameInput" autocomplete="off" data-i18n-ph="projectNamePlaceholder">
+          </div>
+          <div class="field">
+            <label for="projectPathInput" data-i18n="projectPath">مسیر پروژه</label>
+            <input type="text" id="projectPathInput" class="ltr mono" placeholder="C:\Users\you\Projects\my-site" autocomplete="off" spellcheck="false">
+          </div>
+          <button class="btn primary" type="submit" data-i18n="addProject">افزودن پروژه</button>
+        </form>
+      </section>
+    </div>
+  </section>
 
-    <!-- پروژه‌ها -->
-    <section class="card" id="projectsCard">
-      <h3>🗂 پروژه‌ها</h3>
-      <p class="desc">پروژه‌های شناخته‌شده برای دسترسی سریع Muse.</p>
-      <div class="list" id="projectsList"><div class="empty">پروژه‌ای ثبت نشده است.</div></div>
-      <form id="projectAddForm">
-        <div class="field">
-          <label for="projectNameInput">نام پروژه</label>
-          <input type="text" id="projectNameInput" placeholder="مثلاً: وب‌سایت من" autocomplete="off">
-        </div>
-        <div class="field">
-          <label for="projectPathInput">مسیر پروژه</label>
-          <input type="text" id="projectPathInput" class="ltr mono" placeholder="C:\Users\you\Projects\my-site" autocomplete="off" spellcheck="false">
-        </div>
-        <button class="btn primary" type="submit">افزودن پروژه</button>
-      </form>
-    </section>
-
-    <!-- relay -->
-    <section class="card" id="relayCard">
-      <h3>🌐 اتصال relay</h3>
-      <p class="desc">آدرس سرور relay که agent از طریق آن با Muse در ارتباط است.</p>
-      <div class="relay-status"><span class="dot" id="relayCardDot"></span><span id="relayCardText">وضعیت نامشخص</span></div>
-      <div class="relay-error ltr mono" id="relayError" hidden></div>
-      <form id="relayForm">
-        <div class="field">
-          <label for="relayUrlInput">آدرس relay</label>
-          <input type="text" id="relayUrlInput" class="ltr mono" placeholder="wss://relay.example.com" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="field">
-          <label for="relayTokenInput">توکن relay</label>
-          <input type="password" id="relayTokenInput" class="ltr mono" placeholder="توکن (می‌تواند خالی باشد)" autocomplete="off">
-        </div>
-        <button class="btn primary" type="submit">ذخیره و اتصال</button>
-      </form>
-    </section>
-
-    <!-- گزارش فعالیت -->
-    <section class="card span2" id="auditCard">
-      <h3>📜 گزارش فعالیت</h3>
-      <p class="desc">آخرین فرمان‌ها و تصمیم‌ها؛ جدیدترین‌ها بالا هستند.</p>
+  <!-- ===== تاریخچه ===== -->
+  <section class="tab-panel" id="panel-history" role="tabpanel">
+    <section class="card" id="auditCard">
+      <h3>📜 <span data-i18n="auditTitle">گزارش فعالیت</span></h3>
+      <p class="desc" data-i18n="auditDesc">آخرین فرمان‌ها و تصمیم‌ها؛ جدیدترین‌ها بالا هستند.</p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>زمان</th><th>فرمان</th><th>تصمیم</th><th>جزئیات</th></tr></thead>
-          <tbody id="auditBody"><tr><td colspan="4" class="empty">هنوز فعالیتی ثبت نشده است.</td></tr></tbody>
+          <thead><tr>
+            <th data-i18n="auditTime">زمان</th>
+            <th data-i18n="auditMethod">فرمان</th>
+            <th data-i18n="auditDecision">تصمیم</th>
+            <th data-i18n="auditDetail">جزئیات</th>
+          </tr></thead>
+          <tbody id="auditBody"></tbody>
         </table>
       </div>
     </section>
+  </section>
 
-  </main>
+  <!-- ===== تنظیمات ===== -->
+  <section class="tab-panel" id="panel-settings" role="tabpanel">
+    <div class="grid">
+      <section class="card" id="languageCard">
+        <h3>🌐 <span data-i18n="languageTitle">زبان پنل</span></h3>
+        <p class="desc" data-i18n="languageDesc">زبان رابط کاربری این پنل.</p>
+        <div class="field">
+          <label for="languageSelect" data-i18n="languageTitle">زبان پنل</label>
+          <select id="languageSelect">
+            <option value="fa">فارسی</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+      </section>
 
-  <footer>این پنل فقط روی همین دستگاه (127.0.0.1) در دسترس است و هیچ داده‌ای به بیرون نمی‌فرستد.</footer>
+      <section class="card" id="trustFallbackCard">
+        <h3>⏱ <span data-i18n="trustFallbackTitle">سطح بازگشت پس از پایان اعتماد</span></h3>
+        <p class="desc" data-i18n="trustFallbackDesc">وقتی مهلت اعتماد موقت تمام شود، دستگاه‌های «مورد اعتماد» به این سطح برمی‌گردند.</p>
+        <div class="field">
+          <label for="trustFallbackSelect" data-i18n="trustFallbackTitle">سطح بازگشت پس از پایان اعتماد</label>
+          <select id="trustFallbackSelect">
+            <option value="observe" data-i18n="fallbackObserve">فقط مشاهده (پیش‌فرض)</option>
+            <option value="act" data-i18n="fallbackAct">اقدام‌های روزمره</option>
+          </select>
+        </div>
+        <div id="trustFallbackWarn"></div>
+      </section>
+
+      <section class="card span2" id="relayCard">
+        <h3>🌐 <span data-i18n="relayTitle">اتصال relay</span></h3>
+        <p class="desc" data-i18n="relayDesc">آدرس سرور relay که agent از طریق آن با Muse در ارتباط است.</p>
+        <div class="relay-status"><span class="dot" id="relayCardDot"></span><span id="relayCardText"></span></div>
+        <div class="relay-error ltr mono" id="relayError" hidden></div>
+        <div class="field">
+          <label for="relayPresetSelect" data-i18n="relayPreset">نوع relay</label>
+          <select id="relayPresetSelect">
+            <option value="custom" data-i18n="presetCustom">سفارشی (سرور خودم)</option>
+            <option value="deepnote" data-i18n="presetDeepnote">relay عمومی Deepnote</option>
+          </select>
+        </div>
+        <div class="guide" id="relayGuide"></div>
+        <form id="relayForm">
+          <div class="field">
+            <label for="relayUrlInput" data-i18n="relayUrl">آدرس relay</label>
+            <input type="text" id="relayUrlInput" class="ltr mono" placeholder="wss://relay.example.com" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="relayTokenInput" data-i18n="relayToken">توکن relay</label>
+            <input type="password" id="relayTokenInput" class="ltr mono" autocomplete="off" data-i18n-ph="relayTokenPlaceholder">
+          </div>
+          <p class="small muted" data-i18n="tokenNote">توکن را در سایت ساخت توکن بسازید و اینجا بچسبانید؛ توکن داخل برنامه ذخیره نشده است. خالی گذاشتن فیلد توکن یعنی توکن فعلی حفظ شود.</p>
+          <button class="btn primary" type="submit" data-i18n="relaySave">ذخیره و اتصال</button>
+        </form>
+      </section>
+
+      <section class="card span2" id="updateCard">
+        <h3>⬆ <span data-i18n="updateTitle">به‌روزرسانی Muse Desk</span></h3>
+        <p class="desc" data-i18n="updateDesc">بررسی نسخه جدید و نصب آن از همین پنل.</p>
+        <p class="small muted" id="currentVersionLine"></p>
+        <div class="btn-row">
+          <button class="btn primary" type="button" id="updateCheckBtn" data-i18n="updateCheck">بررسی به‌روزرسانی</button>
+          <button class="btn" type="button" id="updateApplyBtn" hidden data-i18n="updateApply">نصب به‌روزرسانی</button>
+        </div>
+        <div class="update-result" id="updateResult" aria-live="polite"></div>
+      </section>
+    </div>
+  </section>
+
+  <footer data-i18n="footerNote">این پنل فقط روی همین دستگاه (127.0.0.1) در دسترس است و هیچ داده‌ای به بیرون نمی‌فرستد.</footer>
+</div>
+
+<!-- ===== مودال اعتماد موقت ===== -->
+<div class="modal-backdrop" id="trustModalBackdrop">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="trustModalTitle">
+    <h2 id="trustModalTitle" data-i18n="trustModalTitle">فعال‌سازی اعتماد موقت</h2>
+    <p class="desc" id="trustModalDesc" data-i18n="trustModalDesc">دستگاه‌های «مورد اعتماد» در این مدت بدون تأیید تکی کار می‌کنند. مدت را انتخاب کنید:</p>
+    <div class="preset-grid" id="trustPresets"></div>
+    <div class="custom-row">
+      <div class="field">
+        <label for="trustCustomAmount" data-i18n="trustCustomLabel">مدت دلخواه</label>
+        <input type="number" id="trustCustomAmount" min="1" step="1" inputmode="numeric">
+      </div>
+      <div class="field">
+        <label for="trustCustomUnit" data-i18n="trustUnitLabel">واحد</label>
+        <select id="trustCustomUnit">
+          <option value="minutes" data-i18n="unitMinutes">دقیقه</option>
+          <option value="hours" data-i18n="unitHours">ساعت</option>
+        </select>
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn primary" type="button" id="trustConfirmBtn" data-i18n="trustConfirm">فعال کن</button>
+      <button class="btn" type="button" id="trustModalCancelBtn" data-i18n="cancel">انصراف</button>
+    </div>
+  </div>
 </div>
 
 <div id="toasts" aria-live="polite"></div>
@@ -389,14 +573,439 @@
 <script>
 "use strict";
 
-/* ================= توکن محلی ================= */
+/* =====================================================================
+   i18n — full fa/en string tables.
+   Parity is structural: both dictionaries list the SAME keys in the
+   SAME order, and the console.assert below verifies key parity at
+   runtime (also grep-able: count keys under fa: and en:).
+   Every visible string goes through t() or a data-i18n attribute.
+   ===================================================================== */
+const STRINGS = {
+  fa: {
+    appTitle: "Muse Desk — پنل کنترل محلی",
+    connecting: "در حال اتصال به agent محلی…",
+    devicePrefix: "دستگاه: {name}",
+    deviceFallback: "پنل کنترل دسترسی Muse به این دستگاه",
+    relayPillConnected: "relay: متصل",
+    relayPillDisconnected: "relay: قطع",
+    relayPillUnknown: "relay: نامشخص",
+    netError: "ارتباط با agent محلی برقرار نشد: {error}{hint} — تلاش دوباره ادامه دارد…",
+    netErrorNoToken: " (توکن محلی در این صفحه نیست؛ پنل را از لینک خود agent باز کنید.)",
+    errorPrefix: "خطا: {error}",
+    cancel: "انصراف",
+    remove: "حذف",
+    justNow: "همین حالا",
+    minutesAgo: "{n} دقیقه پیش",
+    hoursAgo: "{n} ساعت پیش",
+    daysAgo: "{n} روز پیش",
+    unitMinute: "دقیقه",
+    unitMinutes: "دقیقه",
+    unitHour: "ساعت",
+    unitHours: "ساعت",
+    unitSecond: "ثانیه",
+    unitSeconds: "ثانیه",
+    andWord: "و",
+
+    statusCheckingTitle: "در حال بررسی وضعیت…",
+    statusCheckingSub: "لحظه‌ای صبر کنید.",
+    statusPausedTitle: "دسترسی متوقف شده",
+    statusPausedSub: "Muse در حال حاضر هیچ دسترسی‌ای به این دستگاه ندارد.",
+    statusActiveTitle: "دسترسی Muse فعال است",
+    statusActiveSub: "{n} دستگاه جفت شده{pending} — هر لحظه با دکمه توقف اضطراری می‌توانید قطعش کنید.",
+    statusPendingPart: "، {n} درخواست در انتظار تأیید",
+    statusNoneTitle: "هنوز دستگاهی جفت نشده",
+    statusNoneSub: "برای شروع، از بخش «دستگاه‌ها و اعتماد» یک کد جفت‌سازی بسازید و آن را به Muse بدهید.",
+    emergencyStop: "توقف اضطراری",
+    resumeAccess: "فعال‌سازی دوباره",
+    pausedToast: "دسترسی Muse متوقف شد.",
+    resumedToast: "دسترسی Muse دوباره فعال شد.",
+
+    tabDashboard: "داشبورد/تأییدها",
+    tabDevices: "دستگاه‌ها و اعتماد",
+    tabFiles: "فایل‌ها و پروژه‌ها",
+    tabHistory: "تاریخچه",
+    tabSettings: "تنظیمات",
+
+    pendingTitle: "درخواست‌های در انتظار تأیید",
+    pendingDesc: "اقدام‌های حساس فقط با تأیید شما اجرا می‌شوند. اگر درخواستی را نمی‌شناسید، ردش کنید.",
+    pendingNone: "درخواستی در انتظار تأیید نیست.",
+    pendingBadge: "{n} درخواست",
+    summaryFallback: "درخواست بدون توضیح",
+    expiresIn: "تا انقضا",
+    approve: "✓ تأیید",
+    deny: "✕ رد",
+    approvedToast: "درخواست تأیید شد.",
+    deniedToast: "درخواست رد شد.",
+    explain: "توضیح بده چیکار می‌کنه",
+    hideExplain: "بستن توضیح",
+    explanationFallback: "توضیحی برای این درخواست ثبت نشده است.",
+    requestCorrection: "درخواست اصلاح",
+    correctionPlaceholder: "بنویسید چه چیزی باید اصلاح شود تا Muse دوباره تلاش کند…",
+    correctionSubmit: "ارسال درخواست اصلاح",
+    correctionEmpty: "اول بنویسید چه چیزی باید اصلاح شود.",
+    correctionSentToast: "درخواست اصلاح برای Muse ارسال شد.",
+    riskScoreLabel: "امتیاز ریسک",
+    riskReasonsLabel: "دلیل‌های ریسک:",
+    riskLow: "کم‌خطر",
+    riskMedium: "متوسط",
+    riskHigh: "پرخطر",
+    riskCritical: "بحرانی",
+
+    pairingTitle: "جفت‌سازی دستگاه جدید",
+    pairingDesc: "کد جفت‌سازی را فقط به Muse بدهید و به هیچ‌کس دیگری ندهید. هر کد ۱۰ دقیقه اعتبار دارد و فقط یک بار قابل استفاده است.",
+    pairStart: "ساخت کد جفت‌سازی",
+    pairStartNote: "با ساخت کد، یک کد یک‌بارمصرف ۱۰ دقیقه‌ای نمایش داده می‌شود.",
+    pairCodeNote: "این کد را فقط به Muse بدهید. بعد از جفت‌سازی موفق، کد خودبه‌خود باطل می‌شود.",
+    pairCodeExpires: "تا انقضای کد",
+    copyCode: "📋 کپی کد",
+    cancelCode: "لغو کد",
+    pairCreatedToast: "کد جفت‌سازی ساخته شد؛ آن را فقط به Muse بدهید.",
+    pairCancelledToast: "کد جفت‌سازی لغو شد.",
+    copiedToast: "کد جفت‌سازی کپی شد.",
+    copyFailedToast: "کپی خودکار نشد؛ کد را دستی انتخاب و کپی کنید.",
+
+    trustTitle: "اعتماد موقت",
+    trustDesc: "در مدت اعتماد موقت، دستگاه‌های سطح «مورد اعتماد» بدون تأیید تکی برای هر اقدام کار می‌کنند. هر وقت خواستید لغوش کنید.",
+    trustButton: "اعتماد",
+    trustActive: "اعتماد موقت فعال است — {remaining} باقی مانده (تا {until})",
+    trustInactive: "اعتماد موقت فعال نیست.",
+    trustExtend30: "تمدید +۳۰ دقیقه",
+    trustExtend60: "تمدید +۱ ساعت",
+    trustCancel: "لغو اعتماد",
+    trustSetToast: "اعتماد موقت برای {duration} فعال شد.",
+    trustExtendedToast: "اعتماد موقت تمدید شد؛ مجموعاً {duration} باقی مانده است.",
+    trustCancelledToast: "اعتماد موقت لغو شد.",
+    trustModalTitle: "فعال‌سازی اعتماد موقت",
+    trustModalDesc: "دستگاه‌های «مورد اعتماد» در این مدت بدون تأیید تکی کار می‌کنند. مدت را انتخاب کنید:",
+    trustModalForClient: "«{name}» به سطح «مورد اعتماد» رفت. برای اینکه بدون تأیید تکی کار کند، مدت اعتماد موقت را انتخاب کنید:",
+    trustCustomLabel: "مدت دلخواه",
+    trustUnitLabel: "واحد",
+    trustConfirm: "فعال کن",
+    trustInvalid: "یک مدت معتبر انتخاب یا وارد کنید.",
+    trustedNoTimer: "بدون تایمر اعتماد، تأیید لازم است",
+
+    clientsTitle: "دستگاه‌های جفت‌شده",
+    clientsBadge: "{n} دستگاه",
+    clientsNone: "هنوز دستگاهی جفت نشده است.",
+    clientUnnamed: "دستگاه بدون نام",
+    fingerprint: "اثر انگشت:",
+    pairedAt: "جفت‌سازی:",
+    lastSeen: "آخرین فعالیت:",
+    tierLabel: "سطح دسترسی",
+    tierObserve: "فقط مشاهده",
+    tierAct: "اقدام‌های روزمره",
+    tierTrusted: "مورد اعتماد",
+    tierObserveDesc: "فقط خواندن و دیدن؛ هیچ تغییری نمی‌دهد.",
+    tierActDesc: "کارهای عادی را انجام می‌دهد؛ اقدام‌های خطرناک تأیید شما را می‌خواهد.",
+    tierTrustedDesc: "بدون تأیید تکی، تا پایان مهلت اعتماد موقت.",
+    revoke: "لغو دسترسی",
+    revokeConfirm: "دسترسی دستگاه «{name}» لغو شود؟ برای اتصال دوباره باید از نو جفت‌سازی کند.",
+    revokedToast: "دسترسی دستگاه لغو شد.",
+    tierChangedToast: "سطح دسترسی «{name}» به «{tier}» تغییر کرد.",
+
+    rootsTitle: "پوشه‌های مجاز",
+    rootsDesc: "Muse فقط به این پوشه‌ها (و زیرپوشه‌هایشان) دسترسی دارد.",
+    rootsNone: "پوشه‌ای مجاز نشده است.",
+    rootPathLabel: "مسیر پوشه",
+    addRoot: "افزودن پوشه",
+    rootPathRequired: "مسیر پوشه را وارد کنید.",
+    rootAddedToast: "پوشه به فهرست مجاز افزوده شد.",
+    rootRemovedToast: "پوشه از فهرست مجاز حذف شد.",
+
+    projectsTitle: "پروژه‌ها",
+    projectsDesc: "پروژه‌های شناخته‌شده برای دسترسی سریع Muse.",
+    projectsNone: "پروژه‌ای ثبت نشده است.",
+    projectName: "نام پروژه",
+    projectNamePlaceholder: "مثلاً: وب‌سایت من",
+    projectPath: "مسیر پروژه",
+    addProject: "افزودن پروژه",
+    projectRequired: "نام و مسیر پروژه هر دو لازم‌اند.",
+    projectAddedToast: "پروژه افزوده شد.",
+    projectRemovedToast: "پروژه حذف شد.",
+
+    auditTitle: "گزارش فعالیت",
+    auditDesc: "آخرین فرمان‌ها و تصمیم‌ها؛ جدیدترین‌ها بالا هستند.",
+    auditTime: "زمان",
+    auditMethod: "فرمان",
+    auditDecision: "تصمیم",
+    auditDetail: "جزئیات",
+    auditNone: "هنوز فعالیتی ثبت نشده است.",
+
+    languageTitle: "زبان پنل",
+    languageDesc: "زبان رابط کاربری این پنل؛ روی همین دستگاه ذخیره می‌شود.",
+    languageSavedLocalToast: "زبان روی همین مرورگر ذخیره شد، ولی agent آن را قبول نکرد: {error}",
+
+    trustFallbackTitle: "سطح بازگشت پس از پایان اعتماد",
+    trustFallbackDesc: "وقتی مهلت اعتماد موقت تمام شود، دستگاه‌های «مورد اعتماد» به این سطح برمی‌گردند: «فقط مشاهده» امن‌ترین گزینه است و «اقدام‌های روزمره» کارهای عادی را بدون تأیید ادامه می‌دهد، ولی اقدام‌های خطرناک همچنان تأیید می‌خواهند.",
+    fallbackObserve: "فقط مشاهده (پیش‌فرض)",
+    fallbackAct: "اقدام‌های روزمره",
+    fallbackSavedToast: "سطح بازگشت ذخیره شد.",
+
+    relayTitle: "اتصال relay",
+    relayDesc: "آدرس سرور relay که agent از طریق آن با Muse در ارتباط است.",
+    relayConnectedText: "متصل است",
+    relayDisconnectedText: "متصل نیست",
+    relayPreset: "نوع relay",
+    presetCustom: "سفارشی (سرور خودم)",
+    presetDeepnote: "relay عمومی Deepnote",
+    presetCustomGuide: "relay روی سرور خودتان اجرا می‌شود؛ آدرس و توکن آن را پایین وارد کنید.",
+    presetDeepnoteGuide: "relay عمومی روی Deepnote اجرا می‌شود و نیازی به سرور شخصی ندارید: اول در سایت ساخت توکن، یک توکن بسازید، بعد آدرس relay و همان توکن را پایین بچسبانید و ذخیره کنید.",
+    relayUrl: "آدرس relay",
+    relayToken: "توکن relay",
+    relayTokenPlaceholder: "توکن (می‌تواند خالی باشد)",
+    tokenNote: "توکن را در سایت ساخت توکن بسازید و اینجا بچسبانید؛ هیچ توکنی داخل برنامه ذخیره نشده است. خالی گذاشتن فیلد توکن یعنی توکن فعلی حفظ شود.",
+    relaySave: "ذخیره و اتصال",
+    relaySavedToast: "تنظیمات relay ذخیره شد.",
+
+    updateTitle: "به‌روزرسانی Muse Desk",
+    updateDesc: "بررسی نسخه جدید و نصب آن از همین پنل.",
+    currentVersion: "نسخه فعلی: {version}",
+    updateCheck: "بررسی به‌روزرسانی",
+    updateApply: "نصب به‌روزرسانی",
+    updateChecking: "در حال بررسی…",
+    updateAvailable: "نسخه جدید {version} آماده است.",
+    updateUpToDate: "Muse Desk به‌روز است.",
+    updateUnknown: "پاسخ agent مشخص نبود؛ دوباره تلاش کنید.",
+    updateError: "بررسی به‌روزرسانی ممکن نشد: {error}",
+    updateApplying: "در حال نصب به‌روزرسانی…",
+    updateApplied: "به‌روزرسانی نصب شد؛ Muse Desk ممکن است دوباره راه‌اندازی شود.",
+    updateApplyError: "نصب به‌روزرسانی ممکن نشد: {error}",
+
+    footerNote: "این پنل فقط روی همین دستگاه (127.0.0.1) در دسترس است و هیچ داده‌ای به بیرون نمی‌فرستد."
+  },
+  en: {
+    appTitle: "Muse Desk — Local Control Panel",
+    connecting: "Connecting to the local agent…",
+    devicePrefix: "Device: {name}",
+    deviceFallback: "Control panel for Muse's access to this device",
+    relayPillConnected: "relay: connected",
+    relayPillDisconnected: "relay: disconnected",
+    relayPillUnknown: "relay: unknown",
+    netError: "Could not reach the local agent: {error}{hint} — still retrying…",
+    netErrorNoToken: " (No local token on this page; open the panel from the agent's own link.)",
+    errorPrefix: "Error: {error}",
+    cancel: "Cancel",
+    remove: "Remove",
+    justNow: "just now",
+    minutesAgo: "{n} min ago",
+    hoursAgo: "{n} h ago",
+    daysAgo: "{n} days ago",
+    unitMinute: "minute",
+    unitMinutes: "minutes",
+    unitHour: "hour",
+    unitHours: "hours",
+    unitSecond: "second",
+    unitSeconds: "seconds",
+    andWord: "and",
+
+    statusCheckingTitle: "Checking status…",
+    statusCheckingSub: "One moment.",
+    statusPausedTitle: "Access is paused",
+    statusPausedSub: "Muse currently has no access to this device.",
+    statusActiveTitle: "Muse access is active",
+    statusActiveSub: "{n} paired device(s){pending} — you can cut it off any time with the emergency stop button.",
+    statusPendingPart: ", {n} request(s) awaiting approval",
+    statusNoneTitle: "No device paired yet",
+    statusNoneSub: "To start, create a pairing code in “Devices & Trust” and give it to Muse.",
+    emergencyStop: "Emergency stop",
+    resumeAccess: "Resume access",
+    pausedToast: "Muse access paused.",
+    resumedToast: "Muse access resumed.",
+
+    tabDashboard: "Dashboard/Approvals",
+    tabDevices: "Devices & Trust",
+    tabFiles: "Files & Projects",
+    tabHistory: "History",
+    tabSettings: "Settings",
+
+    pendingTitle: "Requests awaiting approval",
+    pendingDesc: "Sensitive actions run only with your approval. If you don't recognize a request, deny it.",
+    pendingNone: "No requests are awaiting approval.",
+    pendingBadge: "{n} request(s)",
+    summaryFallback: "Request without a description",
+    expiresIn: "until expiry",
+    approve: "✓ Approve",
+    deny: "✕ Deny",
+    approvedToast: "Request approved.",
+    deniedToast: "Request denied.",
+    explain: "Explain what it does",
+    hideExplain: "Hide explanation",
+    explanationFallback: "No explanation was provided for this request.",
+    requestCorrection: "Request correction",
+    correctionPlaceholder: "Write what should be corrected so Muse can try again…",
+    correctionSubmit: "Send correction request",
+    correctionEmpty: "First write what should be corrected.",
+    correctionSentToast: "Correction request sent to Muse.",
+    riskScoreLabel: "Risk score",
+    riskReasonsLabel: "Risk reasons:",
+    riskLow: "Low risk",
+    riskMedium: "Medium risk",
+    riskHigh: "High risk",
+    riskCritical: "Critical",
+
+    pairingTitle: "Pair a new device",
+    pairingDesc: "Give the pairing code only to Muse and to no one else. Each code is valid for 10 minutes and can be used only once.",
+    pairStart: "Create pairing code",
+    pairStartNote: "Creating a code shows a one-time code valid for 10 minutes.",
+    pairCodeNote: "Give this code only to Muse. After successful pairing, the code is invalidated automatically.",
+    pairCodeExpires: "until the code expires",
+    copyCode: "📋 Copy code",
+    cancelCode: "Cancel code",
+    pairCreatedToast: "Pairing code created; give it only to Muse.",
+    pairCancelledToast: "Pairing code cancelled.",
+    copiedToast: "Pairing code copied.",
+    copyFailedToast: "Automatic copy failed; select and copy the code manually.",
+
+    trustTitle: "Temporary trust",
+    trustDesc: "During temporary trust, “Trusted” devices work without per-action approval. Cancel it whenever you like.",
+    trustButton: "Trust",
+    trustActive: "Temporary trust is active — {remaining} remaining (until {until})",
+    trustInactive: "Temporary trust is not active.",
+    trustExtend30: "Extend +30 min",
+    trustExtend60: "Extend +1 h",
+    trustCancel: "Cancel trust",
+    trustSetToast: "Temporary trust enabled for {duration}.",
+    trustExtendedToast: "Temporary trust extended; {duration} remaining in total.",
+    trustCancelledToast: "Temporary trust cancelled.",
+    trustModalTitle: "Enable temporary trust",
+    trustModalDesc: "“Trusted” devices work without per-action approval during this window. Choose a duration:",
+    trustModalForClient: "“{name}” is now Trusted. Choose a temporary-trust duration so it can work without per-action approval:",
+    trustCustomLabel: "Custom duration",
+    trustUnitLabel: "Unit",
+    trustConfirm: "Enable",
+    trustInvalid: "Choose or enter a valid duration.",
+    trustedNoTimer: "Trusted without timer still needs approval",
+
+    clientsTitle: "Paired devices",
+    clientsBadge: "{n} device(s)",
+    clientsNone: "No device has been paired yet.",
+    clientUnnamed: "Unnamed device",
+    fingerprint: "Fingerprint:",
+    pairedAt: "Paired:",
+    lastSeen: "Last activity:",
+    tierLabel: "Access level",
+    tierObserve: "Observe only",
+    tierAct: "Everyday actions",
+    tierTrusted: "Trusted",
+    tierObserveDesc: "Read and look only; changes nothing.",
+    tierActDesc: "Does everyday work; dangerous actions still need your approval.",
+    tierTrustedDesc: "No per-action approval, until the temporary-trust window ends.",
+    revoke: "Revoke access",
+    revokeConfirm: "Revoke access for “{name}”? It will have to pair again to reconnect.",
+    revokedToast: "Device access revoked.",
+    tierChangedToast: "Access level for “{name}” changed to “{tier}”.",
+
+    rootsTitle: "Allowed folders",
+    rootsDesc: "Muse can access only these folders (and their subfolders).",
+    rootsNone: "No folder has been allowed.",
+    rootPathLabel: "Folder path",
+    addRoot: "Add folder",
+    rootPathRequired: "Enter a folder path.",
+    rootAddedToast: "Folder added to the allowed list.",
+    rootRemovedToast: "Folder removed from the allowed list.",
+
+    projectsTitle: "Projects",
+    projectsDesc: "Known projects for Muse's quick access.",
+    projectsNone: "No project has been registered.",
+    projectName: "Project name",
+    projectNamePlaceholder: "e.g. My website",
+    projectPath: "Project path",
+    addProject: "Add project",
+    projectRequired: "Both project name and path are required.",
+    projectAddedToast: "Project added.",
+    projectRemovedToast: "Project removed.",
+
+    auditTitle: "Activity log",
+    auditDesc: "Latest commands and decisions; newest first.",
+    auditTime: "Time",
+    auditMethod: "Command",
+    auditDecision: "Decision",
+    auditDetail: "Details",
+    auditNone: "No activity recorded yet.",
+
+    languageTitle: "Panel language",
+    languageDesc: "The language of this panel; stored on this device.",
+    languageSavedLocalToast: "Language saved in this browser, but the agent did not accept it: {error}",
+
+    trustFallbackTitle: "Fallback level after trust ends",
+    trustFallbackDesc: "When the temporary-trust window ends, “Trusted” devices fall back to this level: “Observe only” is the safest option, while “Everyday actions” keeps everyday work running without approval but dangerous actions still need approval.",
+    fallbackObserve: "Observe only (default)",
+    fallbackAct: "Everyday actions",
+    fallbackSavedToast: "Fallback level saved.",
+
+    relayTitle: "Relay connection",
+    relayDesc: "Address of the relay server the agent uses to talk to Muse.",
+    relayConnectedText: "Connected",
+    relayDisconnectedText: "Not connected",
+    relayPreset: "Relay type",
+    presetCustom: "Custom (my own server)",
+    presetDeepnote: "Deepnote public relay",
+    presetCustomGuide: "The relay runs on your own server; enter its address and token below.",
+    presetDeepnoteGuide: "The public relay runs on Deepnote, so you don't need your own server: first create a token on the token-creation site, then paste the relay address and that token below and save.",
+    relayUrl: "Relay address",
+    relayToken: "Relay token",
+    relayTokenPlaceholder: "Token (may be left empty)",
+    tokenNote: "Create the token on the token-creation site and paste it here; no token is stored inside the app. Leaving the token field empty keeps the current token.",
+    relaySave: "Save and connect",
+    relaySavedToast: "Relay settings saved.",
+
+    updateTitle: "Muse Desk updates",
+    updateDesc: "Check for a new version and install it from this panel.",
+    currentVersion: "Current version: {version}",
+    updateCheck: "Check for updates",
+    updateApply: "Install update",
+    updateChecking: "Checking…",
+    updateAvailable: "New version {version} is available.",
+    updateUpToDate: "Muse Desk is up to date.",
+    updateUnknown: "The agent's response was unclear; try again.",
+    updateError: "Could not check for updates: {error}",
+    updateApplying: "Installing update…",
+    updateApplied: "Update installed; Muse Desk may restart.",
+    updateApplyError: "Could not install the update: {error}",
+
+    footerNote: "This panel is available only on this device (127.0.0.1) and sends no data anywhere else."
+  }
+};
+/* i18n parity check: fa and en must carry identical key sets. */
+console.assert(
+  JSON.stringify(Object.keys(STRINGS.fa).sort()) === JSON.stringify(Object.keys(STRINGS.en).sort()),
+  "Muse Desk i18n: fa/en key mismatch",
+  Object.keys(STRINGS.fa).filter(k => !(k in STRINGS.en)),
+  Object.keys(STRINGS.en).filter(k => !(k in STRINGS.fa))
+);
+
+/* ================= language state ================= */
+const LANG_KEY = "musedesk_lang";
+let lang = "fa";
+try {
+  const saved = localStorage.getItem(LANG_KEY);
+  if (saved === "fa" || saved === "en") lang = saved;
+} catch (e) { /* storage unavailable */ }
+let langChosenLocally = false;
+try { langChosenLocally = !!localStorage.getItem(LANG_KEY); } catch (e) { /* ignore */ }
+
+function t(key, vars) {
+  let s = (STRINGS[lang] && STRINGS[lang][key]) || STRINGS.fa[key] || key;
+  if (vars) {
+    for (const k of Object.keys(vars)) s = s.split("{" + k + "}").join(String(vars[k]));
+  }
+  return s;
+}
+function locale() { return lang === "fa" ? "fa-IR" : "en-US"; }
+function localDigits(s) {
+  s = String(s);
+  return lang === "fa" ? s.replace(/[0-9]/g, d => "۰۱۲۳۴۵۶۷۸۹"[+d]) : s;
+}
+function fmtNum(n) { return Number(n).toLocaleString(locale()); }
+
+/* ================= local token ================= */
 (function initToken() {
-  var params = new URLSearchParams(window.location.search);
-  var t = params.get("t");
-  if (t) {
-    try { sessionStorage.setItem("2bdesk_token", t); } catch (e) { /* حافظه در دسترس نیست */ }
+  const params = new URLSearchParams(window.location.search);
+  const tok = params.get("t");
+  if (tok) {
+    try { sessionStorage.setItem("2bdesk_token", tok); } catch (e) { /* storage unavailable */ }
     params.delete("t");
-    var qs = params.toString();
+    const qs = params.toString();
     history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
   }
 })();
@@ -404,335 +1013,659 @@ function getToken() {
   try { return sessionStorage.getItem("2bdesk_token") || ""; } catch (e) { return ""; }
 }
 
-/* ================= ابزارها ================= */
+/* ================= helpers ================= */
 function $(id) { return document.getElementById(id); }
-
 function esc(v) {
   return String(v == null ? "" : v)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
-function faDigits(s) {
-  return String(s).replace(/[0-9]/g, function (d) { return "۰۱۲۳۴۵۶۷۸۹"[+d]; });
-}
-function faNum(n) { return Number(n).toLocaleString("fa-IR"); }
-
-/* زمان ورودی می‌تواند epoch (ثانیه/میلی‌ثانیه) یا رشته ISO باشد */
 function parseTime(v) {
   if (v == null || v === "") return null;
   if (typeof v === "number") {
     if (!isFinite(v) || v <= 0) return null;
     return new Date(v < 1e12 ? v * 1000 : v);
   }
-  var d = new Date(v);
+  const d = new Date(v);
   return isNaN(d.getTime()) ? null : d;
 }
 function fmtTime(v) {
-  var d = parseTime(v);
+  const d = parseTime(v);
   if (!d) return v == null || v === "" ? "—" : String(v);
-  return d.toLocaleString("fa-IR", {
+  return d.toLocaleString(locale(), {
     year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit"
   });
 }
 function fmtRelative(v) {
-  var d = parseTime(v);
+  const d = parseTime(v);
   if (!d) return "";
-  var diffSec = Math.round((Date.now() - d.getTime()) / 1000);
+  const diffSec = Math.round((Date.now() - d.getTime()) / 1000);
   if (diffSec < 0) return "";
-  if (diffSec < 45) return "همین حالا";
-  if (diffSec < 3600) return faNum(Math.max(1, Math.round(diffSec / 60))) + " دقیقه پیش";
-  if (diffSec < 86400) return faNum(Math.round(diffSec / 3600)) + " ساعت پیش";
-  return faNum(Math.round(diffSec / 86400)) + " روز پیش";
+  if (diffSec < 45) return t("justNow");
+  if (diffSec < 3600) return t("minutesAgo", { n: fmtNum(Math.max(1, Math.round(diffSec / 60))) });
+  if (diffSec < 86400) return t("hoursAgo", { n: fmtNum(Math.round(diffSec / 3600)) });
+  return t("daysAgo", { n: fmtNum(Math.round(diffSec / 86400)) });
 }
 function fmtCountdown(totalSec) {
   totalSec = Math.max(0, Math.ceil(totalSec));
-  var h = Math.floor(totalSec / 3600);
-  var m = Math.floor((totalSec % 3600) / 60);
-  var s = totalSec % 60;
-  var mm = (m < 10 ? "0" : "") + m;
-  var ss = (s < 10 ? "0" : "") + s;
-  return faDigits(h > 0 ? h + ":" + mm + ":" + ss : mm + ":" + ss);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const mm = (m < 10 ? "0" : "") + m;
+  const ss = (s < 10 ? "0" : "") + s;
+  return localDigits(h > 0 ? h + ":" + mm + ":" + ss : mm + ":" + ss);
 }
-function fmtRemainingMs(ms) {
-  var sec = Math.max(0, Math.ceil(ms / 1000));
-  var m = Math.floor(sec / 60), s = sec % 60;
-  if (m >= 60) return faNum(Math.floor(m / 60)) + " ساعت و " + faNum(m % 60) + " دقیقه";
-  if (m > 0) return faNum(m) + " دقیقه و " + faNum(s) + " ثانیه";
-  return faNum(s) + " ثانیه";
+function fmtRemainingSec(totalSec) {
+  const sec = Math.max(0, Math.ceil(totalSec));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return fmtNum(h) + " " + t(h === 1 ? "unitHour" : "unitHours")
+    + " " + t("andWord") + " " + fmtNum(m) + " " + t("unitMinutes");
+  if (m > 0) return fmtNum(m) + " " + t(m === 1 ? "unitMinute" : "unitMinutes")
+    + " " + t("andWord") + " " + fmtNum(s) + " " + t(s === 1 ? "unitSecond" : "unitSeconds");
+  return fmtNum(s) + " " + t(s === 1 ? "unitSecond" : "unitSeconds");
+}
+function fmtDurationMinutes(minutes) {
+  minutes = Math.round(minutes);
+  if (minutes < 60) return fmtNum(minutes) + " " + t(minutes === 1 ? "unitMinute" : "unitMinutes");
+  const h = Math.floor(minutes / 60), m = minutes % 60;
+  const hourPart = fmtNum(h) + " " + t(h === 1 ? "unitHour" : "unitHours");
+  return m ? hourPart + " " + t("andWord") + " " + fmtNum(m) + " " + t(m === 1 ? "unitMinute" : "unitMinutes") : hourPart;
 }
 function shortFingerprint(fp) {
   fp = String(fp || "");
   return fp.length > 16 ? fp.slice(0, 8) + "…" + fp.slice(-6) : fp;
 }
-
-var TIER_LABEL = { observe: "فقط مشاهده", act: "اقدام‌های روزمره", trusted: "مورد اعتماد" };
+const TIERS = ["observe", "act", "trusted"];
+function tierLabel(tier) {
+  return tier === "act" ? t("tierAct") : tier === "trusted" ? t("tierTrusted") : t("tierObserve");
+}
 
 /* ================= toast ================= */
 function toast(msg, type) {
-  var box = $("toasts");
-  var el = document.createElement("div");
+  const el = document.createElement("div");
   el.className = "toast" + (type ? " " + type : "");
   el.textContent = msg;
-  box.appendChild(el);
-  setTimeout(function () {
+  $("toasts").appendChild(el);
+  setTimeout(() => {
     el.style.transition = "opacity .3s";
     el.style.opacity = "0";
-    setTimeout(function () { el.remove(); }, 320);
+    setTimeout(() => el.remove(), 320);
   }, 4500);
 }
 
-/* ================= API ================= */
+/* ================= API =================
+   Token header: X-MuseDesk-Token (current), plus the legacy
+   X-2BDesk-Token so the panel also works against an older agent.
+   Same-origin fetch keeps the existing CSRF/origin behaviour. */
 function api(method, path, body) {
-  var headers = { "X-2BDesk-Token": getToken() };
-  var opts = { method: method, headers: headers };
+  const headers = {
+    "X-MuseDesk-Token": getToken(),
+    "X-2BDesk-Token": getToken()
+  };
+  const opts = { method: method, headers: headers };
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  return fetch(path, opts).then(function (res) {
-    return res.text().then(function (text) {
-      var data = null;
-      try { data = text ? JSON.parse(text) : null; } catch (e) { /* پاسخ JSON نیست */ }
-      if (!res.ok || (data && data.ok === false)) {
-        var msg = (data && data.error) ? String(data.error) : ("خطای سرور (" + res.status + ")");
-        throw new Error(msg);
-      }
-      return data;
-    });
-  });
+  return fetch(path, opts).then(res => res.text().then(text => {
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+    if (!res.ok || (data && data.ok === false)) {
+      throw new Error(data && data.error ? String(data.error) : "HTTP " + res.status);
+    }
+    return data;
+  }));
 }
-
-/* POST با نمایش خطا/موفقیت و تازه‌سازی فوری وضعیت */
 function post(path, body, successMsg) {
-  return api("POST", path, body === undefined ? {} : body).then(function () {
+  return api("POST", path, body === undefined ? {} : body).then(() => {
     if (successMsg) toast(successMsg, "success");
     pollNow();
     return true;
-  }).catch(function (err) {
-    toast("خطا: " + err.message, "error");
+  }).catch(err => {
+    toast(t("errorPrefix", { error: err.message }), "error");
+    return false;
+  });
+}
+/* Settings are also persisted agent-side; failures degrade to local-only. */
+function postSettings(patch, successMsg, failMsgKey) {
+  return api("POST", "/api/settings", patch).then(() => {
+    if (successMsg) toast(successMsg, "success");
+    pollNow();
+    return true;
+  }).catch(err => {
+    toast(t(failMsgKey || "errorPrefix", { error: err.message }), "error");
     return false;
   });
 }
 
-/* ================= وضعیت و رندر ================= */
-var lastState = null;      // آخرین /api/state
-var stateAt = 0;           // زمان دریافت آن (epoch ms)
-var signatures = {};       // برای جلوگیری از بازسازی DOM هنگام تایپ کاربر
-var relayUrlDirty = false;
+/* ================= state ================= */
+let lastState = null;
+let stateAt = 0;
+let signatures = {};
+let relayUrlDirty = false;
+/* trust countdown base, refreshed on every poll, ticked locally */
+let trustBase = { remainingS: 0, at: 0, until: null };
+/* per-approval UI state that must survive polls */
+const explainOpen = new Set();
+const correctionOpen = new Set();
+const correctionDrafts = {};
 
 function sigChanged(key, value) {
-  var s = JSON.stringify(value);
+  const s = JSON.stringify(value);
   if (signatures[key] === s) return false;
   signatures[key] = s;
   return true;
 }
-/* ثانیه‌های باقی‌مانده با کسر سن داده poll */
 function adjustedExpires(expiresIn) {
-  var age = (Date.now() - stateAt) / 1000;
-  return Math.max(0, (Number(expiresIn) || 0) - age);
+  return Math.max(0, (Number(expiresIn) || 0) - (Date.now() - stateAt) / 1000);
+}
+function trustRemainingS() {
+  if (!trustBase.at) return 0;
+  return Math.max(0, trustBase.remainingS - (Date.now() - trustBase.at) / 1000);
+}
+function trustActive() { return trustRemainingS() > 0; }
+function settingsOf(state) {
+  return (state && state.settings && typeof state.settings === "object") ? state.settings : {};
 }
 
-function render(state) {
-  lastState = state;
-  stateAt = Date.now();
-  var clients = Array.isArray(state.clients) ? state.clients : [];
-  var pending = Array.isArray(state.pending) ? state.pending : [];
+/* ================= tabs ================= */
+const TABS = ["dashboard", "devices", "files", "history", "settings"];
+function activateTab(name) {
+  if (!TABS.includes(name)) name = "dashboard";
+  document.querySelectorAll(".tabs [data-tab]").forEach(btn => {
+    const on = btn.getAttribute("data-tab") === name;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  TABS.forEach(tab => $("panel-" + tab).classList.toggle("active", tab === name));
+  try { localStorage.setItem("musedesk_tab", name); } catch (e) { /* ignore */ }
+}
+document.querySelectorAll(".tabs [data-tab]").forEach(btn => {
+  btn.addEventListener("click", () => activateTab(btn.getAttribute("data-tab")));
+});
 
-  /* سربرگ */
+/* ================= i18n application ================= */
+function applyStaticStrings() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "fa" ? "rtl" : "ltr";
+  document.title = t("appTitle");
+  document.querySelectorAll("[data-i18n]").forEach(el => {
+    el.textContent = t(el.getAttribute("data-i18n"));
+  });
+  document.querySelectorAll("[data-i18n-ph]").forEach(el => {
+    el.setAttribute("placeholder", t(el.getAttribute("data-i18n-ph")));
+  });
+  document.querySelectorAll("[data-i18n-aria]").forEach(el => {
+    el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria")));
+  });
+  document.querySelectorAll("[data-lang]").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-lang") === lang);
+  });
+  $("languageSelect").value = lang;
+  renderTierLegend();
+  renderRelayGuide();
+  renderTrustPresets();
+}
+function setLanguage(next, opts) {
+  opts = opts || {};
+  if (next !== "fa" && next !== "en") return;
+  lang = next;
+  if (opts.local !== false) {
+    langChosenLocally = true;
+    try { localStorage.setItem(LANG_KEY, lang); } catch (e) { /* ignore */ }
+  }
+  signatures = {};
+  applyStaticStrings();
+  if (lastState) render(lastState, true);
+  if (opts.post) postSettings({ language: lang }, null, "languageSavedLocalToast");
+}
+document.querySelectorAll("[data-lang]").forEach(btn => {
+  btn.addEventListener("click", () => setLanguage(btn.getAttribute("data-lang"), { post: true }));
+});
+$("languageSelect").addEventListener("change", function () {
+  setLanguage(this.value, { post: true });
+});
+
+/* ================= render ================= */
+function render(state, keepStateAt) {
+  lastState = state;
+  if (!keepStateAt) stateAt = Date.now();
+  const clients = Array.isArray(state.clients) ? state.clients : [];
+  const pending = Array.isArray(state.pending) ? state.pending : [];
+  const settings = settingsOf(state);
+
+  /* Adopt the agent-side language only if this browser never chose one. */
+  const serverLang = state.language || settings.language;
+  if (!langChosenLocally && (serverLang === "fa" || serverLang === "en") && serverLang !== lang) {
+    setLanguage(serverLang, { local: false, post: false });
+    return; /* setLanguage re-renders */
+  }
+
+  /* trust base: prefer trust_remaining_s, fall back to trust_until */
+  const trustObj = (state.trust && typeof state.trust === "object") ? state.trust : {};
+  let remaining = null;
+  if (typeof state.trust_remaining_s === "number") remaining = state.trust_remaining_s;
+  else if (typeof trustObj.remaining_s === "number") remaining = trustObj.remaining_s;
+  else if (typeof trustObj.remaining === "number") remaining = trustObj.remaining;
+  const untilRaw = state.trust_until != null ? state.trust_until : trustObj.until;
+  const untilDate = parseTime(untilRaw);
+  if (remaining == null && untilDate) remaining = (untilDate.getTime() - Date.now()) / 1000;
+  trustBase = {
+    remainingS: Math.max(0, remaining || 0),
+    at: Date.now(),
+    until: untilDate ? untilDate.getTime()
+      : (remaining > 0 ? Date.now() + remaining * 1000 : null)
+  };
+
+  /* header */
   $("deviceLine").textContent = state.device_name
-    ? "دستگاه: " + state.device_name
-    : "پنل کنترل دسترسی Muse به این دستگاه";
+    ? t("devicePrefix", { name: state.device_name })
+    : t("deviceFallback");
   if (state.version) {
     $("versionPill").hidden = false;
     $("versionPill").textContent = "v" + state.version;
+    $("currentVersionLine").textContent = t("currentVersion", { version: "v" + state.version });
   }
 
-  renderRelay(state.relay || {});
+  renderRelay(state.relay || {}, settings);
   renderStatusBanner(state, clients);
   renderPending(pending);
   renderPairing(state.pairing || {});
-  renderTrust(state.trust_until);
+  renderTrust(clients);
   renderClients(clients);
   renderRoots(Array.isArray(state.roots) ? state.roots : []);
   renderProjects(Array.isArray(state.projects) ? state.projects : []);
   renderAudit(Array.isArray(state.audit_tail) ? state.audit_tail : []);
+  syncSettingsControls(state, settings);
   tickCountdowns();
 }
 
 function renderStatusBanner(state, clients) {
-  var banner = $("statusBanner"), btn = $("pauseBtn");
+  const banner = $("statusBanner"), btn = $("pauseBtn");
   banner.classList.remove("active", "paused");
   btn.disabled = false;
+  const pendingN = Array.isArray(state.pending) ? state.pending.length : 0;
   if (state.paused) {
     banner.classList.add("paused");
     $("statusIcon").textContent = "⛔";
-    $("statusTitle").textContent = "دسترسی متوقف شده";
-    $("statusSub").textContent = "Muse در حال حاضر هیچ دسترسی‌ای به این دستگاه ندارد.";
-    btn.textContent = "فعال‌سازی دوباره";
+    $("statusTitle").textContent = t("statusPausedTitle");
+    $("statusSub").textContent = t("statusPausedSub");
+    btn.textContent = t("resumeAccess");
     btn.classList.add("resume");
   } else if (clients.length > 0) {
     banner.classList.add("active");
     $("statusIcon").textContent = "✓";
-    $("statusTitle").textContent = "دسترسی Muse فعال است";
-    $("statusSub").textContent = faNum(clients.length) + " دستگاه جفت شده"
-      + (pendingCountText(state)) + " — هر لحظه با دکمه توقف اضطراری می‌توانید قطعش کنید.";
-    btn.textContent = "توقف اضطراری";
+    $("statusTitle").textContent = t("statusActiveTitle");
+    $("statusSub").textContent = t("statusActiveSub", {
+      n: fmtNum(clients.length),
+      pending: pendingN > 0 ? t("statusPendingPart", { n: fmtNum(pendingN) }) : ""
+    });
+    btn.textContent = t("emergencyStop");
     btn.classList.remove("resume");
   } else {
     $("statusIcon").textContent = "○";
-    $("statusTitle").textContent = "هنوز دستگاهی جفت نشده";
-    $("statusSub").textContent = "برای شروع، از کارت جفت‌سازی یک کد بسازید و آن را به Muse بدهید.";
-    btn.textContent = "توقف اضطراری";
+    $("statusTitle").textContent = t("statusNoneTitle");
+    $("statusSub").textContent = t("statusNoneSub");
+    btn.textContent = t("emergencyStop");
     btn.classList.remove("resume");
   }
 }
-function pendingCountText(state) {
-  var n = Array.isArray(state.pending) ? state.pending.length : 0;
-  return n > 0 ? "، " + faNum(n) + " درخواست در انتظار تأیید" : "";
-}
 
+/* ---------- approval cards ---------- */
+function riskBand(score) {
+  if (score == null || isNaN(score)) return null;
+  if (score < 30) return "green";
+  if (score < 60) return "amber";
+  if (score < 80) return "orange";
+  return "red";
+}
+function riskLevelLabel(p, score) {
+  const raw = String(p.risk_level || "").toLowerCase();
+  if (raw === "low" || raw === "کم") return t("riskLow");
+  if (raw === "medium" || raw === "moderate" || raw === "متوسط") return t("riskMedium");
+  if (raw === "high" || raw === "بالا") return t("riskHigh");
+  if (raw === "critical" || raw === "بحرانی") return t("riskCritical");
+  if (raw) return p.risk_level;
+  if (score == null || isNaN(score)) return "";
+  if (score < 30) return t("riskLow");
+  if (score < 60) return t("riskMedium");
+  if (score < 80) return t("riskHigh");
+  return t("riskCritical");
+}
+function riskReasonText(r) {
+  if (r == null) return "";
+  if (typeof r === "string") return r;
+  if (typeof r === "object") {
+    return r[lang] || r.fa || r.en || r.text || r.reason || r.message || JSON.stringify(r);
+  }
+  return String(r);
+}
 function renderPending(pending) {
-  var card = $("pendingCard"), badge = $("pendingBadge");
+  const card = $("pendingCard"), badge = $("pendingBadge"), tabBadge = $("pendingTabBadge");
   card.classList.toggle("has-pending", pending.length > 0);
   badge.hidden = pending.length === 0;
-  badge.textContent = pending.length ? faNum(pending.length) + " درخواست" : "";
+  badge.textContent = pending.length ? t("pendingBadge", { n: fmtNum(pending.length) }) : "";
+  tabBadge.hidden = pending.length === 0;
+  tabBadge.textContent = pending.length ? fmtNum(pending.length) : "";
 
-  var key = pending.map(function (p) { return [p.id, p.method, p.summary]; });
+  const key = pending.map(p => [
+    p.id, p.method, p.summary, p.risk_score, p.risk_level,
+    p.risk_reasons, p.explanation_fa, p.explanation_en
+  ]);
   if (!sigChanged("pending", key)) return;
 
   if (!pending.length) {
     $("pendingList").innerHTML =
-      '<div class="calm"><span class="tick">✓</span> درخواستی در انتظار تأیید نیست.</div>';
+      '<div class="calm"><span class="tick">✓</span> ' + esc(t("pendingNone")) + "</div>";
     return;
   }
-  $("pendingList").innerHTML = pending.map(function (p, i) {
-    return '<div class="pending-item">'
-      + '<div class="summary">' + esc(p.summary || "درخواست بدون توضیح") + "</div>"
+  $("pendingList").innerHTML = pending.map(p => {
+    const id = String(p.id == null ? "" : p.id);
+    const score = (p.risk_score == null || p.risk_score === "") ? null : Number(p.risk_score);
+    const band = riskBand(score);
+    const reasons = Array.isArray(p.risk_reasons) ? p.risk_reasons.map(riskReasonText).filter(Boolean) : [];
+    const explanation = (lang === "fa" ? p.explanation_fa : p.explanation_en)
+      || p.explanation_fa || p.explanation_en || "";
+    const explainShown = explainOpen.has(id);
+    const correctionShown = correctionOpen.has(id);
+
+    let riskHtml = "";
+    if (band) {
+      const clamped = Math.max(0, Math.min(100, score));
+      riskHtml = '<div class="risk risk-band-' + band + '">'
+        + '<div class="risk-head">'
+        +   '<span>' + esc(t("riskScoreLabel")) + '</span>'
+        +   '<span class="risk-score ltr">' + esc(fmtNum(Math.round(clamped))) + '<span class="small faint">/100</span></span>'
+        +   '<span class="risk-bar"><div style="width:' + clamped + '%"></div></span>'
+        +   '<span class="risk-level">' + esc(riskLevelLabel(p, score)) + "</span>"
+        + "</div>"
+        + (reasons.length
+            ? '<div class="small muted" style="margin-top:6px">' + esc(t("riskReasonsLabel")) + "</div>"
+              + '<ul class="risk-reasons">' + reasons.map(r => "<li>" + esc(r) + "</li>").join("") + "</ul>"
+            : "")
+        + "</div>";
+    } else if (reasons.length) {
+      riskHtml = '<div class="risk"><div class="small muted">' + esc(t("riskReasonsLabel")) + "</div>"
+        + '<ul class="risk-reasons">' + reasons.map(r => "<li>" + esc(r) + "</li>").join("") + "</ul></div>";
+    }
+
+    return '<div class="pending-item" data-pending-id="' + esc(id) + '">'
+      + '<div class="summary">' + esc(p.summary || t("summaryFallback")) + "</div>"
       + '<div class="meta">'
       +   '<span class="chip mono ltr">' + esc(p.method || "") + "</span>"
       +   '<span class="chip countdown" data-countdown-base="' + adjustedExpires(p.expires_in)
       +     '" data-countdown-at="' + Date.now() + '">⏳ <span class="cd-text">'
-      +     fmtCountdown(adjustedExpires(p.expires_in)) + "</span> تا انقضا</span>"
+      +     fmtCountdown(adjustedExpires(p.expires_in)) + "</span> " + esc(t("expiresIn")) + "</span>"
       + "</div>"
-      + '<div class="pending-actions">'
-      +   '<button class="btn-approve" data-action="approve" data-idx="' + i + '">✓ تأیید</button>'
-      +   '<button class="btn-deny" data-action="deny" data-idx="' + i + '">✕ رد</button>'
-      + "</div></div>";
+      + riskHtml
+      + '<div class="btn-row" style="margin-bottom:12px">'
+      +   '<button class="btn small-btn" data-action="explain" data-id="' + esc(id) + '">'
+      +     esc(explainShown ? t("hideExplain") : t("explain")) + "</button>"
+      + "</div>"
+      + '<div class="explanation" data-explanation="' + esc(id) + '"' + (explainShown ? "" : " hidden") + ">"
+      +   esc(explanation || t("explanationFallback")) + "</div>"
+      + '<div class="pending-actions" style="margin-top:12px">'
+      +   '<button class="btn-approve" data-action="approve" data-id="' + esc(id) + '">' + esc(t("approve")) + "</button>"
+      +   '<button class="btn-deny" data-action="deny" data-id="' + esc(id) + '">' + esc(t("deny")) + "</button>"
+      +   '<button class="btn-correct" data-action="correction-toggle" data-id="' + esc(id) + '">' + esc(t("requestCorrection")) + "</button>"
+      + "</div>"
+      + '<div class="correction-box" data-correction-box="' + esc(id) + '"' + (correctionShown ? "" : " hidden") + ">"
+      +   '<textarea data-correction-text="' + esc(id) + '" placeholder="' + esc(t("correctionPlaceholder")) + '">'
+      +     esc(correctionDrafts[id] || "") + "</textarea>"
+      +   '<div class="btn-row" style="margin-top:9px">'
+      +     '<button class="btn primary" data-action="correction-submit" data-id="' + esc(id) + '">' + esc(t("correctionSubmit")) + "</button>"
+      +     '<button class="btn" data-action="correction-cancel" data-id="' + esc(id) + '">' + esc(t("cancel")) + "</button>"
+      +   "</div>"
+      + "</div>"
+      + "</div>";
   }).join("");
 }
 
+/* ---------- pairing ---------- */
 function renderPairing(pairing) {
-  var key = [!!pairing.active, pairing.code || null];
+  const key = [!!pairing.active, pairing.code || null];
   if (!sigChanged("pairing", key)) return;
-  var body = $("pairingBody");
+  const body = $("pairingBody");
   if (pairing.active && pairing.code) {
     body.innerHTML =
       '<div class="pair-code-box">'
       + '<div class="pair-code mono" id="pairCode">' + esc(pairing.code) + "</div>"
       + '<div class="countdown-line">⏳ <span data-countdown-base="' + adjustedExpires(pairing.expires_in)
       +   '" data-countdown-at="' + Date.now() + '"><span class="cd-text">'
-      +   fmtCountdown(adjustedExpires(pairing.expires_in)) + "</span></span> تا انقضای کد</div>"
+      +   fmtCountdown(adjustedExpires(pairing.expires_in)) + "</span></span> " + esc(t("pairCodeExpires")) + "</div>"
       + "</div>"
       + '<div class="btn-row">'
-      + '<button class="btn primary" data-action="copy-code">📋 کپی کد</button>'
-      + '<button class="btn danger" data-action="pair-cancel">لغو کد</button>'
+      + '<button class="btn primary" data-action="copy-code">' + esc(t("copyCode")) + "</button>"
+      + '<button class="btn danger" data-action="pair-cancel">' + esc(t("cancelCode")) + "</button>"
       + "</div>"
-      + '<p class="small muted" style="margin:11px 0 0">این کد را فقط به Muse بدهید. بعد از جفت‌سازی موفق، کد خودبه‌خود باطل می‌شود.</p>';
+      + '<p class="small muted" style="margin:11px 0 0">' + esc(t("pairCodeNote")) + "</p>";
   } else {
     body.innerHTML =
-      '<div class="btn-row"><button class="btn primary" data-action="pair-start">ساخت کد جفت‌سازی</button></div>'
-      + '<p class="small muted" style="margin:11px 0 0">با ساخت کد، یک کد یک‌بارمصرف ۱۰ دقیقه‌ای نمایش داده می‌شود.</p>';
+      '<div class="btn-row"><button class="btn primary" data-action="pair-start">' + esc(t("pairStart")) + "</button></div>"
+      + '<p class="small muted" style="margin:11px 0 0">' + esc(t("pairStartNote")) + "</p>";
   }
 }
 
-function renderTrust(trustUntil) {
-  var el = $("trustStatus");
-  var until = (typeof trustUntil === "number" && trustUntil > Date.now()) ? trustUntil : null;
-  if (until) {
-    el.classList.add("on");
-    el.innerHTML = "اعتماد موقت فعال است — <span data-trust-until=\"" + until + "\">"
-      + fmtRemainingMs(until - Date.now()) + "</span> باقی مانده (تا "
-      + esc(fmtTime(until)) + ")";
+/* ---------- trust ---------- */
+function trustControlsHtml(clients) {
+  const active = trustActive();
+  const hasTrusted = clients.some(c => c.tier === "trusted");
+  let status;
+  if (active) {
+    status = '<div class="trust-status on">'
+      + esc(t("trustActive", {
+          remaining: "\u0001",
+          until: trustBase.until ? fmtTime(trustBase.until) : "—"
+        })).replace("\u0001",
+          '<span class="trust-countdown" data-trust-countdown>' + esc(fmtRemainingSec(trustRemainingS())) + "</span>")
+      + "</div>";
   } else {
-    el.classList.remove("on");
-    el.textContent = "اعتماد موقت فعال نیست.";
+    status = '<div class="trust-status">' + esc(t("trustInactive")) + "</div>";
+  }
+  const warn = (!active && hasTrusted)
+    ? '<p style="margin:0 0 13px"><span class="warn-badge">⚠ ' + esc(t("trustedNoTimer")) + "</span></p>"
+    : "";
+  const buttons = active
+    ? '<div class="btn-row">'
+      + '<button class="btn primary" data-action="trust-open">' + esc(t("trustButton")) + "</button>"
+      + '<button class="btn" data-action="trust-extend" data-extra="30">' + esc(t("trustExtend30")) + "</button>"
+      + '<button class="btn" data-action="trust-extend" data-extra="60">' + esc(t("trustExtend60")) + "</button>"
+      + '<button class="btn danger" data-action="trust-cancel">' + esc(t("trustCancel")) + "</button>"
+      + "</div>"
+    : '<div class="btn-row">'
+      + '<button class="btn primary" data-action="trust-open">' + esc(t("trustButton")) + "</button>"
+      + "</div>";
+  return status + warn + buttons;
+}
+function renderTrust(clients) {
+  const key = [trustActive(), clients.some(c => c.tier === "trusted"),
+    trustBase.until ? Math.round(trustBase.until / 60000) : 0];
+  if (!sigChanged("trust", key)) return;
+  const html = trustControlsHtml(clients);
+  $("trustBody").innerHTML = html;
+  $("trustSummaryBody").innerHTML = html;
+  const warnHost = $("trustFallbackWarn");
+  if (warnHost) {
+    warnHost.innerHTML = (!trustActive() && clients.some(c => c.tier === "trusted"))
+      ? '<span class="warn-badge">⚠ ' + esc(t("trustedNoTimer")) + "</span>"
+      : "";
   }
 }
 
-function renderClients(clients) {
-  var badge = $("clientsBadge");
-  badge.hidden = clients.length === 0;
-  badge.textContent = clients.length ? faNum(clients.length) + " دستگاه" : "";
-  if (!sigChanged("clients", clients)) return;
-
-  if (!clients.length) {
-    $("clientsList").innerHTML = '<div class="empty">هنوز دستگاهی جفت نشده است.</div>';
+/* trust modal */
+const TRUST_PRESETS = [15, 30, 60, 180, 480];
+let trustSelectedMinutes = 60;
+let trustModalClientName = null;
+function renderTrustPresets() {
+  $("trustPresets").innerHTML = TRUST_PRESETS.map(m =>
+    '<button type="button" data-trust-preset="' + m + '"'
+    + (m === trustSelectedMinutes ? ' class="selected"' : "") + ">"
+    + esc(fmtDurationMinutes(m)) + "</button>"
+  ).join("");
+}
+function openTrustModal(clientName) {
+  trustModalClientName = clientName || null;
+  trustSelectedMinutes = 60;
+  $("trustCustomAmount").value = "";
+  $("trustModalDesc").textContent = clientName
+    ? t("trustModalForClient", { name: clientName })
+    : t("trustModalDesc");
+  renderTrustPresets();
+  $("trustModalBackdrop").classList.add("show");
+  const first = $("trustPresets").querySelector(".selected") || $("trustPresets").querySelector("button");
+  if (first) first.focus();
+}
+function closeTrustModal() {
+  $("trustModalBackdrop").classList.remove("show");
+  trustModalClientName = null;
+}
+$("trustPresets").addEventListener("click", ev => {
+  const btn = ev.target.closest("[data-trust-preset]");
+  if (!btn) return;
+  trustSelectedMinutes = parseInt(btn.getAttribute("data-trust-preset"), 10) || 0;
+  $("trustCustomAmount").value = "";
+  renderTrustPresets();
+});
+$("trustCustomAmount").addEventListener("input", function () {
+  if (this.value.trim() !== "") {
+    trustSelectedMinutes = 0;
+    renderTrustPresets();
+  }
+});
+$("trustModalCancelBtn").addEventListener("click", closeTrustModal);
+$("trustModalBackdrop").addEventListener("click", function (ev) {
+  if (ev.target === this) closeTrustModal();
+});
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && $("trustModalBackdrop").classList.contains("show")) closeTrustModal();
+});
+$("trustConfirmBtn").addEventListener("click", function () {
+  let minutes = trustSelectedMinutes;
+  const custom = $("trustCustomAmount").value.trim();
+  if (custom !== "") {
+    const amount = Number(custom);
+    const unit = $("trustCustomUnit").value;
+    minutes = unit === "hours" ? Math.round(amount * 60) : Math.round(amount);
+  }
+  if (!minutes || !isFinite(minutes) || minutes <= 0) {
+    toast(t("trustInvalid"), "error");
     return;
   }
-  $("clientsList").innerHTML = clients.map(function (c, i) {
-    var tier = TIER_LABEL[c.tier] ? c.tier : "observe";
-    var rel = fmtRelative(c.last_seen);
-    var options = Object.keys(TIER_LABEL).map(function (t) {
-      return '<option value="' + t + '"' + (t === tier ? " selected" : "") + ">"
-        + TIER_LABEL[t] + " (" + t + ")</option>";
-    }).join("");
+  this.disabled = true;
+  post("/api/trust", { minutes: minutes },
+    t("trustSetToast", { duration: fmtDurationMinutes(minutes) }))
+    .then(ok => {
+      this.disabled = false;
+      if (ok) closeTrustModal();
+    });
+});
+
+/* ---------- clients ---------- */
+function renderTierLegend() {
+  $("tierLegend").innerHTML = TIERS.map(tier =>
+    "<div><b>" + esc(tierLabel(tier)) + '</b> <span class="mono ltr">(' + tier + ")</span><br>"
+    + esc(tier === "act" ? t("tierActDesc") : tier === "trusted" ? t("tierTrustedDesc") : t("tierObserveDesc"))
+    + "</div>"
+  ).join("");
+}
+function renderClients(clients) {
+  const badge = $("clientsBadge");
+  badge.hidden = clients.length === 0;
+  badge.textContent = clients.length ? t("clientsBadge", { n: fmtNum(clients.length) }) : "";
+  const active = trustActive();
+  if (!sigChanged("clients", [clients, active])) return;
+
+  if (!clients.length) {
+    $("clientsList").innerHTML = '<div class="empty">' + esc(t("clientsNone")) + "</div>";
+    return;
+  }
+  $("clientsList").innerHTML = clients.map(c => {
+    const tier = TIERS.includes(c.tier) ? c.tier : "observe";
+    const rel = fmtRelative(c.last_seen);
+    const options = TIERS.map(x =>
+      '<option value="' + x + '"' + (x === tier ? " selected" : "") + ">"
+      + esc(tierLabel(x)) + " (" + x + ")</option>"
+    ).join("");
+    const warn = (tier === "trusted" && !active)
+      ? ' <span class="warn-badge">⚠ ' + esc(t("trustedNoTimer")) + "</span>"
+      : "";
     return '<div class="row-item">'
       + '<div class="grow">'
-      +   '<div class="name">' + esc(c.name || "دستگاه بدون نام")
-      +     ' <span class="tier-badge tier-' + tier + '">' + TIER_LABEL[tier] + "</span></div>"
-      +   '<div class="path">اثر انگشت: <span class="mono ltr" title="' + esc(c.fingerprint || "") + '">'
+      +   '<div class="name">' + esc(c.name || t("clientUnnamed"))
+      +     ' <span class="tier-badge tier-' + tier + '">' + esc(tierLabel(tier)) + "</span>" + warn + "</div>"
+      +   '<div class="path">' + esc(t("fingerprint")) + ' <span class="mono ltr" title="' + esc(c.fingerprint || "") + '">'
       +     esc(shortFingerprint(c.fingerprint)) + "</span></div>"
-      +   '<div class="path">جفت‌سازی: ' + esc(fmtTime(c.paired_at))
-      +     " &nbsp;•&nbsp; آخرین فعالیت: " + esc(fmtTime(c.last_seen))
+      +   '<div class="path">' + esc(t("pairedAt")) + " " + esc(fmtTime(c.paired_at))
+      +     " &nbsp;•&nbsp; " + esc(t("lastSeen")) + " " + esc(fmtTime(c.last_seen))
       +     (rel ? " (" + esc(rel) + ")" : "") + "</div>"
       + "</div>"
-      + '<label class="small muted">سطح دسترسی<br>'
-      +   '<select data-action="tier" data-idx="' + i + '" aria-label="سطح دسترسی">' + options + "</select></label>"
-      + '<button class="btn danger small-btn" data-action="revoke" data-idx="' + i + '">لغو دسترسی</button>'
+      + '<label class="small muted">' + esc(t("tierLabel")) + "<br>"
+      +   '<select data-action="tier" data-fp="' + esc(c.fingerprint || "") + '" aria-label="' + esc(t("tierLabel")) + '">'
+      +   options + "</select></label>"
+      + '<button class="btn danger small-btn" data-action="revoke" data-fp="' + esc(c.fingerprint || "") + '">'
+      +   esc(t("revoke")) + "</button>"
       + "</div>";
   }).join("");
 }
 
+/* ---------- roots / projects ---------- */
 function renderRoots(roots) {
   if (!sigChanged("roots", roots)) return;
   $("rootsList").innerHTML = roots.length
-    ? roots.map(function (r, i) {
-        return '<div class="row-item"><div class="grow path mono ltr" style="text-align:left">'
-          + esc(r) + '</div>'
-          + '<button class="btn danger small-btn" data-action="root-remove" data-idx="' + i + '">حذف</button></div>';
-      }).join("")
-    : '<div class="empty">پوشه‌ای مجاز نشده است.</div>';
+    ? roots.map(r =>
+        '<div class="row-item"><div class="grow path mono ltr" style="text-align:left">'
+        + esc(r) + "</div>"
+        + '<button class="btn danger small-btn" data-action="root-remove" data-path="' + esc(r) + '">'
+        + esc(t("remove")) + "</button></div>"
+      ).join("")
+    : '<div class="empty">' + esc(t("rootsNone")) + "</div>";
 }
-
 function renderProjects(projects) {
   if (!sigChanged("projects", projects)) return;
   $("projectsList").innerHTML = projects.length
-    ? projects.map(function (p, i) {
-        return '<div class="row-item"><div class="grow">'
-          + '<div class="name">' + esc(p.name || "") + "</div>"
-          + '<div class="path mono ltr" style="text-align:left">' + esc(p.path || "") + "</div></div>"
-          + '<button class="btn danger small-btn" data-action="project-remove" data-idx="' + i + '">حذف</button></div>';
-      }).join("")
-    : '<div class="empty">پروژه‌ای ثبت نشده است.</div>';
+    ? projects.map(p =>
+        '<div class="row-item"><div class="grow">'
+        + '<div class="name">' + esc(p.name || "") + "</div>"
+        + '<div class="path mono ltr" style="text-align:left">' + esc(p.path || "") + "</div></div>"
+        + '<button class="btn danger small-btn" data-action="project-remove" data-name="' + esc(p.name || "") + '">'
+        + esc(t("remove")) + "</button></div>"
+      ).join("")
+    : '<div class="empty">' + esc(t("projectsNone")) + "</div>";
 }
 
-function renderRelay(relay) {
-  var connected = !!relay.connected;
-  ["relayDot", "relayCardDot"].forEach(function (id) {
+/* ---------- relay & settings ---------- */
+function relayPreset() {
+  return $("relayPresetSelect").value === "deepnote" ? "deepnote" : "custom";
+}
+function renderRelayGuide() {
+  $("relayGuide").textContent = relayPreset() === "deepnote"
+    ? t("presetDeepnoteGuide")
+    : t("presetCustomGuide");
+}
+$("relayPresetSelect").addEventListener("change", function () {
+  renderRelayGuide();
+  try { localStorage.setItem("musedesk_relay_preset", relayPreset()); } catch (e) { /* ignore */ }
+  /* Best-effort agent-side persistence; the preset is also sent with
+     POST /api/relay. Silent on failure so an older agent doesn't nag. */
+  api("POST", "/api/settings", { relay_preset: relayPreset() }).catch(() => { /* local only */ });
+});
+function renderRelay(relay, settings) {
+  const connected = !!relay.connected;
+  ["relayDot", "relayCardDot"].forEach(id => {
     $(id).className = "dot " + (connected ? "on" : "off");
   });
-  $("relayPillText").textContent = connected ? "relay: متصل" : "relay: قطع";
-  $("relayCardText").textContent = connected
-    ? "متصل است" + (relay.url ? " — " : "")
-    : "متصل نیست";
+  $("relayPillText").textContent = connected ? t("relayPillConnected") : t("relayPillDisconnected");
+  $("relayCardText").textContent = connected ? t("relayConnectedText") : t("relayDisconnectedText");
   if (connected && relay.url) {
-    var span = document.createElement("span");
+    const span = document.createElement("span");
     span.className = "mono ltr small muted";
-    span.textContent = relay.url;
+    span.textContent = " — " + relay.url;
     $("relayCardText").appendChild(span);
   }
-  var err = $("relayError");
+  const err = $("relayError");
   if (relay.last_error) {
     err.hidden = false;
     err.textContent = String(relay.last_error);
@@ -740,204 +1673,314 @@ function renderRelay(relay) {
     err.hidden = true;
     err.textContent = "";
   }
-  /* ورودی آدرس را هنگام تایپ کاربر بازنویسی نکن */
-  var input = $("relayUrlInput");
+  const input = $("relayUrlInput");
   if (!relayUrlDirty && document.activeElement !== input && relay.url != null
       && input.value !== String(relay.url)) {
     input.value = String(relay.url);
   }
+  const preset = relay.preset || settings.relay_preset || settings.relayPreset;
+  const sel = $("relayPresetSelect");
+  if ((preset === "custom" || preset === "deepnote")
+      && document.activeElement !== sel && sel.value !== preset) {
+    sel.value = preset;
+    renderRelayGuide();
+  }
 }
+function syncSettingsControls(state, settings) {
+  const fallback = state.trust_fallback || settings.trust_fallback || settings.trustFallback;
+  const sel = $("trustFallbackSelect");
+  if ((fallback === "observe" || fallback === "act")
+      && document.activeElement !== sel && sel.value !== fallback) {
+    sel.value = fallback;
+  }
+}
+$("trustFallbackSelect").addEventListener("change", function () {
+  postSettings({ trust_fallback: this.value }, t("fallbackSavedToast"));
+});
 
+/* ---------- audit ---------- */
 function decisionClass(decision) {
-  var d = String(decision || "").toLowerCase();
+  const d = String(decision || "").toLowerCase();
   if (/(allow|approv|ok|permit|مجاز|تأیید|تایید)/.test(d)) return "ok";
   if (/(deny|denied|block|reject|refus|رد|مسدود|ممنوع)/.test(d)) return "no";
-  if (/(pend|wait|confirm|انتظار|تأییدیه)/.test(d)) return "wait";
+  if (/(pend|wait|confirm|correction|انتظار|تأییدیه|اصلاح)/.test(d)) return "wait";
   return "other";
 }
-
 function renderAudit(audit) {
   if (!sigChanged("audit", audit)) return;
-  var rows = audit.slice();
-  /* جدیدترین‌ها بالا: اگر زمان‌ها قابل‌خواندن‌اند بر اساس زمان مرتب کن */
-  var allParseable = rows.every(function (r) { return parseTime(r.ts) !== null; });
+  const rows = audit.slice();
+  const allParseable = rows.every(r => parseTime(r.ts) !== null);
   if (allParseable && rows.length > 1) {
-    rows.sort(function (a, b) { return parseTime(b.ts) - parseTime(a.ts); });
+    rows.sort((a, b) => parseTime(b.ts) - parseTime(a.ts));
   }
   $("auditBody").innerHTML = rows.length
-    ? rows.map(function (r) {
-        return "<tr>"
-          + '<td class="time">' + esc(fmtTime(r.ts)) + "</td>"
-          + '<td><span class="mono ltr">' + esc(r.method || "") + "</span></td>"
-          + '<td><span class="decision ' + decisionClass(r.decision) + '">'
-          +   esc(r.decision || "—") + "</span></td>"
-          + '<td class="detail">' + esc(r.detail || "") + "</td>"
-          + "</tr>";
-      }).join("")
-    : '<tr><td colspan="4" class="empty">هنوز فعالیتی ثبت نشده است.</td></tr>';
+    ? rows.map(r =>
+        "<tr>"
+        + '<td class="time">' + esc(fmtTime(r.ts)) + "</td>"
+        + '<td><span class="mono ltr">' + esc(r.method || "") + "</span></td>"
+        + '<td><span class="decision ' + decisionClass(r.decision) + '">'
+        +   esc(r.decision || "—") + "</span></td>"
+        + '<td class="detail">' + esc(r.detail || "") + "</td>"
+        + "</tr>"
+      ).join("")
+    : '<tr><td colspan="4" class="empty">' + esc(t("auditNone")) + "</td></tr>";
 }
 
-/* ================= شمارش معکوس زنده ================= */
+/* ================= live countdowns ================= */
+let trustWasActive = false;
 function tickCountdowns() {
-  var now = Date.now();
-  document.querySelectorAll("[data-countdown-base]").forEach(function (el) {
-    var base = parseFloat(el.getAttribute("data-countdown-base")) || 0;
-    var at = parseFloat(el.getAttribute("data-countdown-at")) || now;
-    var remain = base - (now - at) / 1000;
-    var text = el.querySelector(".cd-text");
+  const now = Date.now();
+  document.querySelectorAll("[data-countdown-base]").forEach(el => {
+    const base = parseFloat(el.getAttribute("data-countdown-base")) || 0;
+    const at = parseFloat(el.getAttribute("data-countdown-at")) || now;
+    const remain = base - (now - at) / 1000;
+    const text = el.querySelector(".cd-text");
     if (text) text.textContent = fmtCountdown(remain);
-    var chip = el.closest(".chip");
+    const chip = el.closest(".chip");
     if (chip) chip.classList.toggle("urgent", remain <= 30);
   });
-  document.querySelectorAll("[data-trust-until]").forEach(function (el) {
-    var until = parseFloat(el.getAttribute("data-trust-until")) || 0;
-    el.textContent = fmtRemainingMs(until - now);
+  const remaining = trustRemainingS();
+  document.querySelectorAll("[data-trust-countdown]").forEach(el => {
+    el.textContent = fmtRemainingSec(remaining);
   });
+  const active = remaining > 0;
+  if (trustWasActive && !active && lastState) {
+    /* window just expired locally: refresh trust/clients/warnings now */
+    delete signatures.trust;
+    delete signatures.clients;
+    render(lastState, true);
+    pollNow();
+  }
+  trustWasActive = active;
 }
 setInterval(tickCountdowns, 1000);
 
 /* ================= poll ================= */
-var pollTimer = null;
-var polling = false;
-
-function showNetError(msg) {
-  $("netBannerText").textContent = msg;
-  $("netBanner").classList.add("show");
-}
-function hideNetError() { $("netBanner").classList.remove("show"); }
-
+let pollTimer = null;
+let polling = false;
 function pollNow() {
   if (polling) return;
   polling = true;
-  api("GET", "/api/state").then(function (state) {
-    hideNetError();
+  api("GET", "/api/state").then(state => {
+    $("netBanner").classList.remove("show");
     if (state && typeof state === "object") render(state);
-  }).catch(function (err) {
-    /* خطای شبکه/سرور: بنر کوچک نشان بده ولی poll ادامه پیدا کند */
-    var hint = getToken() ? "" : " (توکن محلی در این صفحه نیست؛ پنل را از لینک خود agent باز کنید.)";
-    showNetError("ارتباط با agent محلی برقرار نشد: " + err.message + hint + " — تلاش دوباره ادامه دارد…");
-  }).then(function () {
+  }).catch(err => {
+    $("netBannerText").textContent = t("netError", {
+      error: err.message,
+      hint: getToken() ? "" : t("netErrorNoToken")
+    });
+    $("netBanner").classList.add("show");
+  }).then(() => {
     polling = false;
     clearTimeout(pollTimer);
     pollTimer = setTimeout(pollNow, 2000);
   });
 }
 
-/* ================= رویدادها ================= */
+/* ================= events ================= */
 $("pauseBtn").addEventListener("click", function () {
   if (!lastState) return;
-  var next = !lastState.paused;
+  const next = !lastState.paused;
   this.disabled = true;
-  post("/api/pause", { paused: next },
-    next ? "دسترسی Muse متوقف شد." : "دسترسی Muse دوباره فعال شد.");
+  post("/api/pause", { paused: next }, next ? t("pausedToast") : t("resumedToast"));
 });
 
-document.querySelectorAll("[data-trust]").forEach(function (btn) {
-  btn.addEventListener("click", function () {
-    var minutes = parseInt(btn.getAttribute("data-trust"), 10) || 0;
-    post("/api/trust", { minutes: minutes },
-      minutes > 0
-        ? "اعتماد موقت برای " + faNum(minutes) + " دقیقه فعال شد."
-        : "اعتماد موقت لغو شد.");
-  });
-});
-
-/* دکمه‌های پویا (pending / pairing / clients / roots / projects) */
-document.addEventListener("click", function (ev) {
-  var btn = ev.target.closest("[data-action]");
+/* dynamic buttons (pending / pairing / trust / clients / roots / projects) */
+document.addEventListener("click", ev => {
+  const btn = ev.target.closest("[data-action]");
   if (!btn || btn.tagName === "SELECT") return;
-  var action = btn.getAttribute("data-action");
-  var idx = parseInt(btn.getAttribute("data-idx"), 10);
-  var state = lastState || {};
+  const action = btn.getAttribute("data-action");
+  const state = lastState || {};
 
   if (action === "approve" || action === "deny") {
-    var p = (state.pending || [])[idx];
-    if (!p) return;
-    btn.closest(".pending-actions").querySelectorAll("button")
-      .forEach(function (b) { b.disabled = true; });
-    post("/api/pending/" + encodeURIComponent(p.id) + "/" + action, {},
-      action === "approve" ? "درخواست تأیید شد." : "درخواست رد شد.");
+    const id = btn.getAttribute("data-id");
+    const item = btn.closest(".pending-item");
+    if (item) item.querySelectorAll(".pending-actions button").forEach(b => { b.disabled = true; });
+    post("/api/pending/" + encodeURIComponent(id) + "/" + action,
+      { decision: action },
+      action === "approve" ? t("approvedToast") : t("deniedToast"))
+      .then(ok => {
+        if (ok) { explainOpen.delete(id); correctionOpen.delete(id); delete correctionDrafts[id]; }
+        else if (item) item.querySelectorAll(".pending-actions button").forEach(b => { b.disabled = false; });
+      });
+  } else if (action === "explain") {
+    const id = btn.getAttribute("data-id");
+    const box = document.querySelector('[data-explanation="' + CSS.escape(id) + '"]');
+    const shown = explainOpen.has(id);
+    if (shown) explainOpen.delete(id); else explainOpen.add(id);
+    if (box) box.hidden = shown;
+    btn.textContent = shown ? t("explain") : t("hideExplain");
+  } else if (action === "correction-toggle") {
+    const id = btn.getAttribute("data-id");
+    correctionOpen.add(id);
+    const box = document.querySelector('[data-correction-box="' + CSS.escape(id) + '"]');
+    if (box) {
+      box.hidden = false;
+      const ta = box.querySelector("textarea");
+      if (ta) ta.focus();
+    }
+  } else if (action === "correction-cancel") {
+    const id = btn.getAttribute("data-id");
+    correctionOpen.delete(id);
+    const box = document.querySelector('[data-correction-box="' + CSS.escape(id) + '"]');
+    if (box) box.hidden = true;
+  } else if (action === "correction-submit") {
+    const id = btn.getAttribute("data-id");
+    const ta = document.querySelector('[data-correction-text="' + CSS.escape(id) + '"]');
+    const feedback = ta ? ta.value.trim() : "";
+    if (!feedback) {
+      toast(t("correctionEmpty"), "error");
+      if (ta) ta.focus();
+      return;
+    }
+    btn.disabled = true;
+    /* Same endpoint shape as approve/deny, with the correction verb
+       and payload {decision:"correction", feedback:"..."}. */
+    post("/api/pending/" + encodeURIComponent(id) + "/correction",
+      { decision: "correction", feedback: feedback },
+      t("correctionSentToast"))
+      .then(ok => {
+        btn.disabled = false;
+        if (ok) { explainOpen.delete(id); correctionOpen.delete(id); delete correctionDrafts[id]; }
+      });
   } else if (action === "pair-start") {
     btn.disabled = true;
-    post("/api/pair/start", {}, "کد جفت‌سازی ساخته شد؛ آن را فقط به Muse بدهید.");
+    post("/api/pair/start", {}, t("pairCreatedToast"));
   } else if (action === "pair-cancel") {
-    post("/api/pair/cancel", {}, "کد جفت‌سازی لغو شد.");
+    post("/api/pair/cancel", {}, t("pairCancelledToast"));
   } else if (action === "copy-code") {
     copyText(state.pairing && state.pairing.code ? String(state.pairing.code) : "");
+  } else if (action === "trust-open") {
+    openTrustModal(null);
+  } else if (action === "trust-extend") {
+    const extra = parseInt(btn.getAttribute("data-extra"), 10) || 0;
+    const total = Math.ceil(trustRemainingS() / 60) + extra;
+    post("/api/trust", { minutes: total },
+      t("trustExtendedToast", { duration: fmtDurationMinutes(total) }));
+  } else if (action === "trust-cancel") {
+    post("/api/trust", { minutes: 0 }, t("trustCancelledToast"));
   } else if (action === "revoke") {
-    var c = (state.clients || [])[idx];
+    const fp = btn.getAttribute("data-fp");
+    const c = (state.clients || []).find(x => x.fingerprint === fp);
     if (!c) return;
-    if (!window.confirm("دسترسی دستگاه «" + (c.name || "بدون نام")
-        + "» لغو شود؟ برای اتصال دوباره باید از نو جفت‌سازی کند.")) return;
-    post("/api/clients/" + encodeURIComponent(c.fingerprint) + "/revoke", {},
-      "دسترسی دستگاه لغو شد.");
+    if (!window.confirm(t("revokeConfirm", { name: c.name || t("clientUnnamed") }))) return;
+    post("/api/clients/" + encodeURIComponent(fp) + "/revoke", {}, t("revokedToast"));
   } else if (action === "root-remove") {
-    var root = (state.roots || [])[idx];
-    if (root == null) return;
-    post("/api/roots/remove", { path: root }, "پوشه از فهرست مجاز حذف شد.");
+    post("/api/roots/remove", { path: btn.getAttribute("data-path") }, t("rootRemovedToast"));
   } else if (action === "project-remove") {
-    var proj = (state.projects || [])[idx];
-    if (!proj) return;
-    post("/api/projects/remove", { name: proj.name }, "پروژه حذف شد.");
+    post("/api/projects/remove", { name: btn.getAttribute("data-name") }, t("projectRemovedToast"));
   }
 });
-
-document.addEventListener("change", function (ev) {
-  var sel = ev.target.closest('select[data-action="tier"]');
+document.addEventListener("input", ev => {
+  const ta = ev.target.closest("[data-correction-text]");
+  if (ta) correctionDrafts[ta.getAttribute("data-correction-text")] = ta.value;
+});
+document.addEventListener("change", ev => {
+  const sel = ev.target.closest('select[data-action="tier"]');
   if (!sel || !lastState) return;
-  var idx = parseInt(sel.getAttribute("data-idx"), 10);
-  var c = (lastState.clients || [])[idx];
+  const fp = sel.getAttribute("data-fp");
+  const c = (lastState.clients || []).find(x => x.fingerprint === fp);
   if (!c) return;
-  var tier = sel.value;
-  /* امضای clients را پاک کن تا بعد از پاسخ، فهرست با وضعیت واقعی تازه شود */
+  const tier = sel.value;
   delete signatures.clients;
-  post("/api/clients/" + encodeURIComponent(c.fingerprint) + "/tier", { tier: tier },
-    "سطح دسترسی «" + (c.name || "دستگاه") + "» به «" + (TIER_LABEL[tier] || tier) + "» تغییر کرد.");
-});
-
-$("rootAddForm").addEventListener("submit", function (ev) {
-  ev.preventDefault();
-  var input = $("rootPathInput");
-  var path = input.value.trim();
-  if (!path) { toast("مسیر پوشه را وارد کنید.", "error"); input.focus(); return; }
-  post("/api/roots/add", { path: path }, "پوشه به فهرست مجاز افزوده شد.")
-    .then(function (ok) { if (ok) input.value = ""; });
-});
-
-$("projectAddForm").addEventListener("submit", function (ev) {
-  ev.preventDefault();
-  var name = $("projectNameInput").value.trim();
-  var path = $("projectPathInput").value.trim();
-  if (!name || !path) { toast("نام و مسیر پروژه هر دو لازم‌اند.", "error"); return; }
-  post("/api/projects/add", { name: name, path: path }, "پروژه افزوده شد.")
-    .then(function (ok) {
-      if (ok) { $("projectNameInput").value = ""; $("projectPathInput").value = ""; }
+  post("/api/clients/" + encodeURIComponent(fp) + "/tier", { tier: tier },
+    t("tierChangedToast", { name: c.name || t("clientUnnamed"), tier: tierLabel(tier) }))
+    .then(ok => {
+      if (ok && tier === "trusted") openTrustModal(c.name || t("clientUnnamed"));
     });
 });
 
-$("relayUrlInput").addEventListener("input", function () { relayUrlDirty = true; });
-$("relayForm").addEventListener("submit", function (ev) {
+$("rootAddForm").addEventListener("submit", ev => {
   ev.preventDefault();
-  var url = $("relayUrlInput").value.trim();
-  var token = $("relayTokenInput").value;
-  post("/api/relay", { url: url, token: token }, "تنظیمات relay ذخیره شد.")
-    .then(function (ok) {
+  const input = $("rootPathInput");
+  const path = input.value.trim();
+  if (!path) { toast(t("rootPathRequired"), "error"); input.focus(); return; }
+  post("/api/roots/add", { path: path }, t("rootAddedToast"))
+    .then(ok => { if (ok) input.value = ""; });
+});
+$("projectAddForm").addEventListener("submit", ev => {
+  ev.preventDefault();
+  const name = $("projectNameInput").value.trim();
+  const path = $("projectPathInput").value.trim();
+  if (!name || !path) { toast(t("projectRequired"), "error"); return; }
+  post("/api/projects/add", { name: name, path: path }, t("projectAddedToast"))
+    .then(ok => {
+      if (ok) { $("projectNameInput").value = ""; $("projectPathInput").value = ""; }
+    });
+});
+$("relayUrlInput").addEventListener("input", () => { relayUrlDirty = true; });
+$("relayForm").addEventListener("submit", ev => {
+  ev.preventDefault();
+  const url = $("relayUrlInput").value.trim();
+  const token = $("relayTokenInput").value;
+  post("/api/relay", { url: url, token: token, preset: relayPreset() }, t("relaySavedToast"))
+    .then(ok => {
       if (ok) { $("relayTokenInput").value = ""; relayUrlDirty = false; }
     });
 });
 
+/* ---------- updates (defensive: endpoint may not exist yet) ---------- */
+$("updateCheckBtn").addEventListener("click", function () {
+  const result = $("updateResult");
+  this.disabled = true;
+  $("updateApplyBtn").hidden = true;
+  result.className = "update-result";
+  result.textContent = t("updateChecking");
+  api("POST", "/api/update/check", {}).then(data => {
+    data = data || {};
+    const available = data.update_available != null ? data.update_available
+      : data.available != null ? data.available
+      : data.has_update;
+    const latest = data.latest_version || data.new_version || data.version;
+    if (available === true) {
+      result.className = "update-result avail";
+      result.textContent = latest
+        ? t("updateAvailable", { version: "v" + String(latest).replace(/^v/, "") })
+        : (data.message || t("updateAvailable", { version: "" }));
+      $("updateApplyBtn").hidden = false;
+    } else if (available === false) {
+      result.className = "update-result ok";
+      result.textContent = data.message || t("updateUpToDate");
+    } else if (data.message) {
+      result.className = "update-result";
+      result.textContent = String(data.message);
+    } else {
+      result.className = "update-result err";
+      result.textContent = t("updateUnknown");
+    }
+  }).catch(err => {
+    result.className = "update-result err";
+    result.textContent = t("updateError", { error: err.message });
+  }).then(() => { this.disabled = false; });
+});
+$("updateApplyBtn").addEventListener("click", function () {
+  const result = $("updateResult");
+  this.disabled = true;
+  result.className = "update-result";
+  result.textContent = t("updateApplying");
+  api("POST", "/api/update/apply", {}).then(data => {
+    result.className = "update-result ok";
+    result.textContent = (data && data.message) || t("updateApplied");
+    this.hidden = true;
+    pollNow();
+  }).catch(err => {
+    result.className = "update-result err";
+    result.textContent = t("updateApplyError", { error: err.message });
+  }).then(() => { this.disabled = false; });
+});
+
 function copyText(text) {
   if (!text) return;
-  function done() { toast("کد جفت‌سازی کپی شد.", "success"); }
+  function done() { toast(t("copiedToast"), "success"); }
   function fallback() {
-    var ta = document.createElement("textarea");
+    const ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
     ta.style.opacity = "0";
     document.body.appendChild(ta);
     ta.select();
     try { document.execCommand("copy"); done(); }
-    catch (e) { toast("کپی خودکار نشد؛ کد را دستی انتخاب و کپی کنید.", "error"); }
+    catch (e) { toast(t("copyFailedToast"), "error"); }
     ta.remove();
   }
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -947,7 +1990,18 @@ function copyText(text) {
   }
 }
 
-/* شروع */
+/* ================= init ================= */
+try {
+  const savedPreset = localStorage.getItem("musedesk_relay_preset");
+  if (savedPreset === "custom" || savedPreset === "deepnote") {
+    $("relayPresetSelect").value = savedPreset;
+  }
+} catch (e) { /* ignore */ }
+let initialTab = "dashboard";
+try { initialTab = localStorage.getItem("musedesk_tab") || "dashboard"; } catch (e) { /* ignore */ }
+activateTab(initialTab);
+applyStaticStrings();
+$("relayPillText").textContent = t("relayPillUnknown");
 pollNow();
 </script>
 </body>

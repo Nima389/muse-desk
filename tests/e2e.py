@@ -2,11 +2,15 @@
 """Full-stack E2E: Rust agent (Linux build) + Node relay + Node client.
 
 Covers pairing with local approval, permission tiers, shell exec with
-confirmation, file sandbox (incl. traversal denial), interactive
-terminal, pause/emergency stop, and audit log presence.
+confirmation, correction feedback, denied confirmation, file sandbox
+(incl. traversal denial), chunked upload/download with SHA-256 verify
+and resume, interactive terminal, pause/emergency stop, and audit log
+presence. The client negotiates protocol v2 (session.hello) and falls
+back to v1 against older agents, so this also exercises that fallback.
 
 Usage: python3 tests/e2e.py [path-to-agent-binary]
 """
+import hashlib
 import json
 import os
 import shutil
@@ -17,7 +21,7 @@ import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-AGENT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target/debug/2BDesk")
+AGENT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "target/debug/MuseDesk")
 RELAY_PORT = 18787
 UI_PORT = 18765
 TOKEN = "e2e-test-relay-token"
@@ -61,26 +65,29 @@ def main():
         ["node", os.path.join(ROOT, "relay/relay.mjs")],
         env=relay_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
-    agent_env = dict(
-        os.environ,
-        **{
-            "2BDESK_DATA": data_dir,
-            "2BDESK_ROOT": root_dir,
-            "2BDESK_RELAY": f"http://127.0.0.1:{RELAY_PORT}",
-            "2BDESK_RELAY_TOKEN": TOKEN,
-            "2BDESK_UI_PORT": str(UI_PORT),
-            "2BDESK_TEST_MODE": "1",
-        },
-    )
+    agent_env = dict(os.environ)
+    for prefix in ("MUSEDESK", "2BDESK"):
+        agent_env.update({
+            f"{prefix}_DATA": data_dir,
+            f"{prefix}_ROOT": root_dir,
+            f"{prefix}_RELAY": f"http://127.0.0.1:{RELAY_PORT}",
+            f"{prefix}_RELAY_TOKEN": TOKEN,
+            f"{prefix}_UI_PORT": str(UI_PORT),
+            f"{prefix}_TEST_MODE": "1",
+        })
     agent = subprocess.Popen(
         [AGENT], env=agent_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     client_state = os.path.join(tmp, "client.json")
-    client_env = dict(os.environ, **{"2BDESK_CLIENT_STATE": client_state})
+    client_env = dict(os.environ, **{
+        "MUSEDESK_CLIENT_STATE": client_state,
+        "2BDESK_CLIENT_STATE": client_state,
+    })
+    client_js = os.path.join(ROOT, "client/musedesk-client.mjs")
 
     def client(*args, timeout=90):
         return subprocess.run(
-            ["node", os.path.join(ROOT, "client/2bdesk-client.mjs"), *args],
+            ["node", client_js, *args],
             env=client_env, capture_output=True, text=True, timeout=timeout,
         )
 
@@ -95,7 +102,8 @@ def main():
                 break
             time.sleep(0.2)
         check("agent started, config created", ui_token is not None)
-        auth = {"X-2BDesk-Token": ui_token}
+        # Send both header spellings; agent may accept either.
+        auth = {"X-2BDesk-Token": ui_token, "X-MuseDesk-Token": ui_token}
         ui = f"http://127.0.0.1:{UI_PORT}"
 
         status, _ = http("GET", ui + "/api/state")
@@ -118,7 +126,7 @@ def main():
         check("pairing code issued", bool(code), str(state["pairing"]))
 
         pair_proc = subprocess.Popen(
-            ["node", os.path.join(ROOT, "client/2bdesk-client.mjs"), "pair",
+            ["node", client_js, "pair",
              "--relay", f"http://127.0.0.1:{RELAY_PORT}", "--code", code,
              "--name", "Muse", "--relay-token", TOKEN],
             env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -180,7 +188,7 @@ def main():
               r.stdout + r.stderr)
         long_command = "echo " + ("x" * 300) + "; echo salam-2bdesk-TAIL"
         shell_proc = subprocess.Popen(
-            ["node", os.path.join(ROOT, "client/2bdesk-client.mjs"), "shell", long_command],
+            ["node", client_js, "shell", long_command],
             env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         approved = False
@@ -199,7 +207,7 @@ def main():
 
         # denied confirmation path
         shell_proc = subprocess.Popen(
-            ["node", os.path.join(ROOT, "client/2bdesk-client.mjs"), "shell", "echo nope"],
+            ["node", client_js, "shell", "echo nope"],
             env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         for _ in range(100):
@@ -210,6 +218,49 @@ def main():
             time.sleep(0.2)
         out, _ = shell_proc.communicate(timeout=60)
         check("shell denied by user", shell_proc.returncode != 0 and "denied_by_user" in out, out)
+
+        # correction flow: user asks for a change instead of approving;
+        # client must exit 3 and surface the feedback verbatim.
+        feedback = "Use the Documents folder, not Desktop."
+        shell_proc = subprocess.Popen(
+            ["node", client_js, "shell", "echo correct-me"],
+            env=client_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        corrected = False
+        correction_detail = "no pending request appeared"
+        for _ in range(100):
+            _, state = http("GET", ui + "/api/state", headers=auth)
+            if state["pending"]:
+                pid = state["pending"][0]["id"]
+                # Endpoint naming is the agent's; try the plausible routes.
+                for route, body in (
+                    (f"/api/pending/{pid}/correct", {"feedback": feedback}),
+                    (f"/api/pending/{pid}/correction", {"feedback": feedback}),
+                    (f"/api/pending/{pid}/request-correction", {"feedback": feedback}),
+                    (f"/api/pending/{pid}/correct", {"message": feedback}),
+                ):
+                    status, resp = http("POST", ui + route, body, auth)
+                    correction_detail = f"{route} -> {status} {resp}"
+                    if status == 200:
+                        corrected = True
+                        break
+                break
+            if shell_proc.poll() is not None:
+                break
+            time.sleep(0.2)
+        if not corrected:
+            # Unblock the pending request so the client can exit; the
+            # checks below then fail cleanly against an agent without a
+            # correction endpoint instead of hanging the harness.
+            _, state = http("GET", ui + "/api/state", headers=auth)
+            if state["pending"]:
+                http("POST", f"{ui}/api/pending/{state['pending'][0]['id']}/deny", {}, auth)
+        out, _ = shell_proc.communicate(timeout=60)
+        check("correction endpoint accepted feedback", corrected, correction_detail)
+        check("correction_requested exit 3 + verbatim feedback",
+              shell_proc.returncode == 3 and "correction_requested" in out
+              and feedback in out,
+              f"rc={shell_proc.returncode} out={out}")
 
         # trust window + trusted tier skips confirmation
         http("POST", f"{ui}/api/clients/{fingerprint}/tier", {"tier": "trusted"}, auth)
@@ -223,6 +274,28 @@ def main():
               r.stdout + r.stderr)
         r = client("call", "file.hash", json.dumps({"path": os.path.join(root_dir, "out.txt")}))
         check("file.hash", r.returncode == 0 and "sha256" in r.stdout, r.stdout)
+        # chunked upload/download (>2 x 512KiB chunks) with hash verify
+        payload = bytes((i * 31 + 7) % 256 for i in range(512 * 1024 * 2 + 12345))
+        payload_sha = hashlib.sha256(payload).hexdigest()
+        local_payload = os.path.join(tmp, "payload.bin")
+        with open(local_payload, "wb") as f:
+            f.write(payload)
+        remote_payload = os.path.join(root_dir, "payload.bin")
+        r = client("upload", local_payload, remote_payload)
+        check("chunk upload verified",
+              r.returncode == 0 and payload_sha in r.stdout
+              and os.path.exists(remote_payload)
+              and hashlib.sha256(open(remote_payload, "rb").read()).hexdigest() == payload_sha,
+              r.stdout + r.stderr)
+        local_download = os.path.join(tmp, "downloaded.bin")
+        with open(local_download, "wb") as f:
+            f.write(payload[:100_000])  # partial file, resume from here
+        r = client("download", remote_payload, local_download, "--resume")
+        check("chunk download --resume verified",
+              r.returncode == 0 and payload_sha in r.stdout
+              and open(local_download, "rb").read() == payload,
+              r.stdout + r.stderr)
+
         # Broken symlink inside the root pointing outside must not become
         # a write target outside the root.
         outside = os.path.join(tmp, "outside.txt")
