@@ -61,16 +61,19 @@ relay with end-to-end encryption and local approval for dangerous actions.
 
 ## Install (Windows)
 
-Download `MuseDesk-0.2.0-windows-x64.zip` from the release page,
-extract it, then:
+Two downloads are published on the release page:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
+1. **Installer** — `MuseDesk-0.2.0-setup.exe`: run the setup wizard
+   and you are done. Best for everyday use on your own PC.
+2. **Live (portable)** — `MuseDesk-0.2.0-live-windows-x64.zip`:
+   extract it anywhere and run `MuseDesk.exe` directly, no install
+   needed. Inside the folder, `Install.cmd` installs it permanently
+   whenever you want. See `README-LIVE.txt` in the zip.
 
-This installs to `%LOCALAPPDATA%\MuseDesk` (no administrator rights),
-creates Desktop/Start Menu shortcuts, asks about autostart (default:
-No), and launches the app. The panel opens in your browser; review the
+Both install to `%LOCALAPPDATA%\MuseDesk` (no administrator rights),
+create Desktop/Start Menu shortcuts, offer autostart, register an
+uninstaller in Windows Apps, and launch the app. The panel opens in
+the Muse Desk app window; review the
 allowed folders and access level, configure your relay address and
 token, then generate a pairing code for the client.
 

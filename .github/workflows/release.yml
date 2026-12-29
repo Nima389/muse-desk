@@ -1,4 +1,4 @@
-name: Release (agent zip)
+name: Release (setup + live zip)
 
 # Builds MuseDesk.exe on Windows (MSVC), packages the release zip with
 # SHA256SUMS, and attaches both to the GitHub release on version tags.
@@ -6,8 +6,11 @@ name: Release (agent zip)
 # SDK resource compiler (rc.exe).
 #
 # Asset naming (the auto-updater depends on it):
-#   MuseDesk-<version>-windows-x64.zip
-#   SHA256SUMS.txt   (sha256 of the zip, sha256sum format)
+#   MuseDesk-<version>-setup.exe              (NSIS installer)
+#   MuseDesk-<version>-live-windows-x64.zip   (portable Live edition;
+#     the auto-updater downloads this, and still accepts the old
+#     MuseDesk-<version>-windows-x64.zip name)
+#   SHA256SUMS.txt   (sha256 of both assets, sha256sum format)
 #   *.sig            (optional detached minisign/signify signatures,
 #                     added manually - see scripts/sign-release.sh)
 
@@ -43,16 +46,16 @@ jobs:
           npm install
           npm run build
 
-      - name: Package release zip
+      - name: Stage release files
         shell: pwsh
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          $zipName = "MuseDesk-$version-windows-x64.zip"
-          $stage = Join-Path $env:RUNNER_TEMP "MuseDesk"
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          $stage = Join-Path $PWD "dist/stage/MuseDesk"
           New-Item -ItemType Directory -Force -Path "$stage/docs", "$stage/relay", "$stage/client", "dist" | Out-Null
           Copy-Item "target/release/MuseDesk.exe" $stage
           Copy-Item "tauri/src-tauri/target/release/MuseDeskPanel.exe" $stage
-          Copy-Item packaging/install.ps1, packaging/uninstall.ps1, packaging/README-INSTALL.txt, packaging/README-INSTALL.fa.txt $stage
+          Copy-Item packaging/install.ps1, packaging/uninstall.ps1, packaging/Install.cmd, packaging/README-INSTALL.txt, packaging/README-INSTALL.fa.txt, packaging/README-LIVE.txt $stage
           Copy-Item README.md, README.fa.md, CHANGELOG.md, LICENSE $stage
           Copy-Item docs/*.fa.md "$stage/docs"
           Copy-Item relay/relay.mjs, relay/package.json, relay/README.md "$stage/relay"
@@ -60,23 +63,52 @@ jobs:
           $exeHash = (Get-FileHash "$stage/MuseDesk.exe" -Algorithm SHA256).Hash.ToLower()
           "$exeHash  MuseDesk.exe" | Set-Content -Encoding ascii "$stage/SHA256SUMS.txt"
           Copy-Item "$stage/SHA256SUMS.txt" "$stage/SHA256SUMS"
-          Compress-Archive -Path $stage -DestinationPath "dist/$zipName" -Force
-          $zipHash = (Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLower()
-          "$zipHash  $zipName" | Set-Content -Encoding ascii "dist/SHA256SUMS.txt"
-          Copy-Item "dist/SHA256SUMS.txt" "dist/SHA256SUMS"
+
+      - name: Package Live portable zip
+        shell: pwsh
+        run: |
+          $zipName = "MuseDesk-$env:VERSION-live-windows-x64.zip"
+          Compress-Archive -Path "dist/stage/MuseDesk" -DestinationPath "dist/$zipName" -Force
           Get-ChildItem dist
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Build setup installer
+        shell: pwsh
+        run: |
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          & $makensis /DVERSION=$env:VERSION "/DSTAGE=$PWD\dist\stage\MuseDesk" "/DOUTFILE=$PWD\dist\MuseDesk-$env:VERSION-setup.exe" packaging\MuseDesk.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with $LASTEXITCODE" }
+          Get-ChildItem dist
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $lines = foreach ($name in @("MuseDesk-$env:VERSION-setup.exe", "MuseDesk-$env:VERSION-live-windows-x64.zip")) {
+            $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $name"
+          }
+          $lines | Set-Content -Encoding ascii "dist/SHA256SUMS.txt"
+          Copy-Item "dist/SHA256SUMS.txt" "dist/SHA256SUMS"
+          Get-Content "dist/SHA256SUMS.txt"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: musedesk-agent-windows-x64
-          path: dist/
+          name: musedesk-windows-x64
+          path: |
+            dist/MuseDesk-*-setup.exe
+            dist/MuseDesk-*-live-windows-x64.zip
+            dist/SHA256SUMS.txt
 
       - name: Attach to GitHub release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.2.0' }}
           files: |
-            dist/MuseDesk-*-windows-x64.zip
+            dist/MuseDesk-*-setup.exe
+            dist/MuseDesk-*-live-windows-x64.zip
             dist/SHA256SUMS.txt
             dist/SHA256SUMS

@@ -107,10 +107,32 @@ pub fn parse_release(payload: &Value) -> Result<ReleaseInfo, String> {
             } else if lower.ends_with(".zip.sig") {
                 info.sig_url = url;
             } else if lower.ends_with(".zip") {
-                // Prefer a MuseDesk-named zip; keep the first zip seen
-                // as a fallback.
-                let preferred = lower.contains("musedesk") || lower.contains("2bdesk");
-                if info.asset_url.is_none() || preferred {
+                // Prefer the Live portable zip
+                // (MuseDesk-<v>-live-windows-x64.zip); accept the old
+                // MuseDesk-<v>-windows-x64.zip name too. Keep the
+                // first other zip seen as a fallback.
+                let rank = if lower.contains("musedesk") && lower.contains("-live-") {
+                    3
+                } else if lower.contains("musedesk") || lower.contains("2bdesk") {
+                    2
+                } else {
+                    1
+                };
+                let current_rank = info
+                    .asset_name
+                    .as_deref()
+                    .map(|n| {
+                        let n = n.to_lowercase();
+                        if n.contains("musedesk") && n.contains("-live-") {
+                            3
+                        } else if n.contains("musedesk") || n.contains("2bdesk") {
+                            2
+                        } else {
+                            1
+                        }
+                    })
+                    .unwrap_or(0);
+                if rank > current_rank {
                     info.asset_name = Some(name.to_string());
                     info.asset_url = url;
                 }
@@ -403,6 +425,23 @@ mod tests {
         assert_eq!(info.asset_name.as_deref(), Some("MuseDesk-0.2.0-windows-x64.zip"));
         assert!(info.sha256_url.is_some());
         assert!(info.sig_url.is_none());
+    }
+
+    #[test]
+    fn parse_release_prefers_live_zip() {
+        let payload = json::parse(
+            r#"{"tag_name":"v0.2.0","assets":[
+              {"name":"MuseDesk-0.2.0-windows-x64.zip","browser_download_url":"https://github.com/Nima389/muse-desk/releases/download/v0.2.0/MuseDesk-0.2.0-windows-x64.zip"},
+              {"name":"MuseDesk-0.2.0-live-windows-x64.zip","browser_download_url":"https://github.com/Nima389/muse-desk/releases/download/v0.2.0/MuseDesk-0.2.0-live-windows-x64.zip"},
+              {"name":"MuseDesk-0.2.0-setup.exe","browser_download_url":"https://github.com/Nima389/muse-desk/releases/download/v0.2.0/MuseDesk-0.2.0-setup.exe"}
+            ]}"#,
+        )
+        .unwrap();
+        let info = parse_release(&payload).unwrap();
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("MuseDesk-0.2.0-live-windows-x64.zip")
+        );
     }
 
     #[test]

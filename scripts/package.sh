@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the release zip: MuseDesk-<version>-windows-x64.zip
+# Build the Live portable zip: MuseDesk-<version>-live-windows-x64.zip
 #
 # Output directory: override with OUT_DIR; the default is the
 # historical delivery folder ~/workspace/goals/2b-pc/files/ when it
@@ -19,7 +19,7 @@ if [ -z "$VERSION" ]; then
     echo "Could not read version from Cargo.toml" >&2
     exit 1
 fi
-ZIP_NAME="MuseDesk-${VERSION}-windows-x64.zip"
+ZIP_NAME="MuseDesk-${VERSION}-live-windows-x64.zip"
 
 ./scripts/build-windows.sh
 
@@ -35,8 +35,9 @@ if [ -f "$PANEL_EXE" ]; then
 else
     echo "NOTE: MuseDeskPanel.exe not built; package will fall back to browser panel." >&2
 fi
-cp packaging/install.ps1 packaging/uninstall.ps1 \
-   packaging/README-INSTALL.txt packaging/README-INSTALL.fa.txt "$STAGE/"
+cp packaging/install.ps1 packaging/uninstall.ps1 packaging/Install.cmd \
+   packaging/README-INSTALL.txt packaging/README-INSTALL.fa.txt \
+   packaging/README-LIVE.txt "$STAGE/"
 cp README.md README.fa.md CHANGELOG.md LICENSE "$STAGE/"
 cp docs/*.fa.md "$STAGE/docs/"
 cp relay/relay.mjs relay/package.json relay/README.md "$STAGE/relay/"

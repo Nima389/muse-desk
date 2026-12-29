@@ -6,6 +6,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [0.2.0] - 2026-12-29
 
+### Added
+
+- **Setup installer + Live portable edition**: releases now ship
+  `MuseDesk-<version>-setup.exe` (NSIS wizard, per-user install,
+  shortcuts, optional autostart, Windows Apps uninstaller, 2B Desk
+  migration) and `MuseDesk-<version>-live-windows-x64.zip`
+  (portable; run `MuseDesk.exe` directly or double-click
+  `Install.cmd` inside to install anytime). The auto-updater
+  prefers the Live zip and still accepts the old zip name.
+
 ### Fixed
 
 - **Popup companion freeze/blank text on Windows**: the popup held
