@@ -6,6 +6,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)](#install-windows)
 
+> Worried your Muse account might get closed in the Muse app? Use Muse Desk!
+
 A secure desktop companion agent for Windows that lets Muse work on your
 PC — terminal, files, processes, windows and system info — through a blind
 relay with end-to-end encryption and local approval for dangerous actions.
