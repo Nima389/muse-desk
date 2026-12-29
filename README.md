@@ -70,9 +70,18 @@ Two downloads are published on the release page:
    needed. Inside the folder, `Install.cmd` installs it permanently
    whenever you want. See `README-LIVE.txt` in the zip.
 
-Both install to `%LOCALAPPDATA%\MuseDesk` (no administrator rights),
-create Desktop/Start Menu shortcuts, offer autostart, register an
-uninstaller in Windows Apps, and launch the app. The panel opens in
+|  | Setup (`-setup.exe`) | Live (`-live-...zip`) |
+| --- | --- | --- |
+| Install needed | Yes, one setup wizard | No, extract and run |
+| Best for | Everyday use on your own PC | Trying it out, USB stick, temporary PC |
+| Shortcuts / autostart / uninstaller | Created by setup | Only after running `Install.cmd` inside |
+| Updates | Run the new setup | Replace the folder, or install from it |
+| Your data | `%APPDATA%\MuseDesk` | Same `%APPDATA%\MuseDesk` |
+
+Installing (setup exe, or `Install.cmd` from the Live folder) puts the
+app in `%LOCALAPPDATA%\MuseDesk` (no administrator rights), creates
+Desktop/Start Menu shortcuts, offers autostart, registers an
+uninstaller in Windows Apps, and launches the app. The panel opens in
 the Muse Desk app window; review the
 allowed folders and access level, configure your relay address and
 token, then generate a pairing code for the client.
