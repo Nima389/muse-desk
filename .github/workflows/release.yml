@@ -32,6 +32,17 @@ jobs:
       - name: Build MuseDesk.exe
         run: cargo build --release
 
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build Tauri panel app
+        working-directory: tauri
+        run: |
+          npm install
+          npm run build
+
       - name: Package release zip
         shell: pwsh
         run: |
@@ -40,6 +51,7 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP "MuseDesk"
           New-Item -ItemType Directory -Force -Path "$stage/docs", "$stage/relay", "$stage/client", "dist" | Out-Null
           Copy-Item "target/release/MuseDesk.exe" $stage
+          Copy-Item "tauri/src-tauri/target/release/MuseDeskPanel.exe" $stage
           Copy-Item packaging/install.ps1, packaging/uninstall.ps1, packaging/README-INSTALL.txt, packaging/README-INSTALL.fa.txt $stage
           Copy-Item README.md, README.fa.md, CHANGELOG.md, LICENSE $stage
           Copy-Item docs/*.fa.md "$stage/docs"
@@ -61,9 +73,9 @@ jobs:
           path: dist/
 
       - name: Attach to GitHub release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.2.0' }}
           files: |
             dist/MuseDesk-*-windows-x64.zip
             dist/SHA256SUMS.txt
