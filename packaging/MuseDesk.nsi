@@ -1,8 +1,8 @@
 ; Muse Desk installer (NSIS), per-user, no administrator rights.
 ;
 ; Build (CI does this; see .github/workflows/release.yml):
-;   makensis /DVERSION=0.2.0 /DSTAGE=<staged MuseDesk folder> ^
-;            /DOUTFILE=MuseDesk-0.2.0-setup.exe packaging\MuseDesk.nsi
+;   makensis /DVERSION=0.3.1 /DSTAGE=<staged MuseDesk folder> ^
+;            /DOUTFILE=MuseDesk-0.3.1-setup.exe packaging\MuseDesk.nsi
 ;
 ; The staged folder must contain MuseDesk.exe, MuseDeskPanel.exe,
 ; install.ps1, uninstall.ps1, README files, docs\, relay\, client\.
@@ -14,7 +14,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "0.2.0"
+  !define VERSION "0.3.1"
 !endif
 !ifndef STAGE
   !define STAGE "..\dist\stage\MuseDesk"

@@ -2,7 +2,7 @@
 
 # Muse Desk
 
-[![Version](https://img.shields.io/badge/version-0.2.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.1-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)](#install-windows)
 
@@ -22,8 +22,8 @@ relay with end-to-end encryption and local approval for dangerous actions.
   runs in the system tray and serves a local control panel on
   `127.0.0.1:8765`, in Persian or English, organized in tabs.
 - It connects **outbound** to a relay you host, so no port forwarding or
-  inbound ports are needed on the PC. No server of your own? A Deepnote
-  relay preset is included (see the relay docs).
+  inbound ports are needed on the PC. No server of your own? Deepnote
+  and Cloudflare Workers relay presets are included (see the relay docs).
 - Commands and outputs are end-to-end encrypted (X25519 + HKDF +
   ChaCha20-Poly1305) with key rotation and forward secrecy. The relay
   only ever sees opaque envelopes plus connection metadata (timing,
@@ -36,7 +36,8 @@ relay with end-to-end encryption and local approval for dangerous actions.
   request explains in plain language what will happen, shows a risk
   level, and can be corrected or rejected with a note — unless you
   explicitly enable temporary trust (duration presets with a visible
-  countdown; emergency stop cancels it instantly).
+  countdown, capped at 24 hours with a stronger warning past 8 hours;
+  emergency stop cancels it instantly).
 - Interactive terminals run on a real ConPTY pseudo-console; screen
   capture and input cover all monitors with per-monitor DPI; large
   files transfer in chunks.
@@ -44,7 +45,8 @@ relay with end-to-end encryption and local approval for dangerous actions.
 - Files are only accessible inside folders you allow in the panel
   (default shared folder: `%USERPROFILE%\MuseDeskFiles`).
 - Secrets on Windows are stored with DPAPI; every action is recorded in a
-  hash-chained local audit log.
+  hash-chained local audit log, and the panel's History tab can
+  re-verify that chain on demand.
 - The agent can update itself from GitHub releases: the download is
   verified against `SHA256SUMS.txt` (and a detached signature when
   published) before anything is replaced, and your configuration is
@@ -56,7 +58,8 @@ relay with end-to-end encryption and local approval for dangerous actions.
 | --- | --- |
 | `src/` | Windows desktop agent (Rust, std only) |
 | `ui/` | Local control panel (single HTML file, fa/en) |
-| `relay/` | Blind mailbox relay (Node.js >= 20, stdlib only) |
+| `relay/` | Blind mailbox relay, self-hosted (Node.js >= 20, stdlib only) |
+| `relay-cloudflare/` | Public relay on Cloudflare Workers + D1: accounts + API keys, legacy tokens deprecated |
 | `client/` | Muse-side CLI client (Node.js >= 20, stdlib only) |
 | `packaging/` | Windows installer/uninstaller (PowerShell, per-user) |
 | `tauri/` | Optional native panel window (Tauri v2) |
@@ -66,9 +69,9 @@ relay with end-to-end encryption and local approval for dangerous actions.
 
 Two downloads are published on the release page:
 
-1. **Installer** — `MuseDesk-0.2.0-setup.exe`: run the setup wizard
+1. **Installer** — `MuseDesk-0.3.1-setup.exe`: run the setup wizard
    and you are done. Best for everyday use on your own PC.
-2. **Live (portable)** — `MuseDesk-0.2.0-live-windows-x64.zip`:
+2. **Live (portable)** — `MuseDesk-0.3.1-live-windows-x64.zip`:
    extract it anywhere and run `MuseDesk.exe` directly, no install
    needed. Inside the folder, `Install.cmd` installs it permanently
    whenever you want. See `README-LIVE.txt` in the zip.
@@ -87,7 +90,8 @@ Desktop/Start Menu shortcuts, offers autostart, registers an
 uninstaller in Windows Apps, and launches the app. The panel opens in
 the Muse Desk app window; review the
 allowed folders and access level, configure your relay address and
-token, then generate a pairing code for the client.
+API key (or legacy token), then generate a pairing code for the
+client.
 
 Upgrading from 0.1.x (`2BDesk.exe`)? Just run the new installer: it
 stops the old app, migrates your settings and pairing from
@@ -104,15 +108,52 @@ version metadata (right-click → Properties → Details).
 
 Prefer a native window over a browser tab? The optional Tauri shell in
 [`tauri/`](tauri/README.md) opens the local panel, starts the agent if
-it is not running, and lives in the tray. CI builds its NSIS installer
-on Windows (`.github/workflows/tauri-windows.yml`).
+it is not running, and lives in the tray. It reads the agent's bound
+panel port from `%APPDATA%\MuseDesk\panel-port.txt` (falling back to
+8765) and health-validates the agent before navigating. CI builds its
+NSIS installer on Windows (`.github/workflows/tauri-windows.yml`).
 
 ## Relay
 
-Host the relay on a server you control, behind HTTPS — or use the
-Deepnote preset if you have no server. See
-[docs/DEPLOY-RELAY.fa.md](docs/DEPLOY-RELAY.fa.md) (Persian) for a full
-walkthrough with Caddy for automatic TLS.
+Since 0.3.1 the Cloudflare Workers relay uses **user accounts + API
+keys** instead of an anonymous shared token. If you have no server of
+your own, that is the recommended preset:
+
+1. Open the relay's web portal (the Worker root URL, e.g.
+   `https://relay.example.com/`) and register with an email +
+   password. There is no email verification — the email is just your
+   account identifier, so use a strong, unique password.
+2. Create an API key in the portal. The key
+   (`mdk1.<key-id>.<secret>`) and its **per-key URL**
+   (`https://relay.example.com/k/<key-id>`) are shown **exactly
+   once** — copy both somewhere safe. The server stores only a hash
+   of the secret, so a lost key cannot be shown again; revoke it and
+   create a new one (up to 10 active keys per account).
+3. In the desktop panel's relay settings, paste the per-key URL as
+   the relay address and the key as the API key. Give the client the
+   same pair (see below).
+
+Each key only works on its own URL and its mailboxes live in a
+separate namespace: a leaked URL is useless without the key, a leaked
+key reaches only its own mailboxes, and revoking one key (effective
+within 30 seconds) leaves your other keys and pairings untouched. The
+relay operator can see your email, key metadata and connection
+metadata (IPs, timing, sizes), but never envelope contents — commands
+stay end-to-end encrypted (see [docs/SECURITY.md](docs/SECURITY.md)).
+
+**Legacy tokens still work.** The old anonymous flow
+(`POST /api/token` + `/v1/mailbox/...`, also used by the Deepnote
+preset) is **deprecated** — the token response now carries
+`deprecated: true` — but it behaves exactly as before, so existing
+pairings keep working with no re-pairing. New setups should prefer an
+account API key.
+
+Prefer to run your own relay? Host the Node relay on a server you
+control, behind HTTPS; it is unchanged and still uses a shared
+`RELAY_TOKEN`. See [docs/DEPLOY-RELAY.fa.md](docs/DEPLOY-RELAY.fa.md)
+(Persian) for the full walkthrough: self-hosting with Caddy for
+automatic TLS, the Deepnote preset, and deploying the Cloudflare
+Workers relay (D1 database, secrets, account portal).
 
 ```bash
 RELAY_TOKEN=$(openssl rand -hex 32) HOST=127.0.0.1 PORT=8787 node relay/relay.mjs
@@ -120,11 +161,16 @@ RELAY_TOKEN=$(openssl rand -hex 32) HOST=127.0.0.1 PORT=8787 node relay/relay.mj
 
 ## Client
 
+With a Cloudflare account API key, pair using the key's own URL:
+
 ```bash
-node client/musedesk-client.mjs pair --relay https://relay.example.com --code XXXX-XXXX-... --name Muse --relay-token <TOKEN>
+node client/musedesk-client.mjs pair --relay https://relay.example.com/k/<key-id> --code XXXX-XXXX-... --name Muse --api-key <API_KEY>
 node client/musedesk-client.mjs status
 node client/musedesk-client.mjs shell "git --version"
 ```
+
+For a self-hosted relay or a legacy token, `--relay-token <TOKEN>`
+still works exactly as before.
 
 ## Build from source
 
@@ -132,8 +178,8 @@ Requires Rust and clang/lld for the Windows target:
 
 ```bash
 ./scripts/build-windows.sh   # x86_64-pc-windows-gnullvm, icon+metadata embedded
-./scripts/package.sh         # MuseDesk-0.2.0-windows-x64.zip + SHA256SUMS
-./scripts/sign-release.sh dist/MuseDesk-0.2.0-windows-x64.zip dist/SHA256SUMS.txt
+./scripts/package.sh         # MuseDesk-0.3.1-live-windows-x64.zip + SHA256SUMS
+./scripts/sign-release.sh dist/MuseDesk-0.3.1-live-windows-x64.zip dist/SHA256SUMS.txt
 ```
 
 `build.rs` embeds `assets/icon.ico` (regenerate with
@@ -151,8 +197,14 @@ with the `gnullvm` target instead.
 ```bash
 cargo test
 node --test tests/relay-client.test.mjs
+node --test relay-cloudflare/test/*.mjs
 python3 tests/e2e.py
 ```
+
+CI (`.github/workflows/ci.yml`) runs fmt/clippy (non-failing until the
+pre-existing drift is cleaned up), the Rust tests, the relay/client
+node tests and the e2e test on Linux, plus a Windows release build
+with a `MuseDesk.exe --version` smoke test.
 
 ## Security notes and limits
 

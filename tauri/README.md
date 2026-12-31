@@ -3,20 +3,29 @@
 A small [Tauri v2](https://tauri.app) desktop window for the Muse Desk
 panel, so you do not need a browser tab for it. It is a shell only —
 the panel itself is still served by the `MuseDesk.exe` agent on
-`http://127.0.0.1:8765`, with all the same local approval rules.
+loopback (usually `http://127.0.0.1:8765`), with all the same local
+approval rules.
 
 What it does:
 
-1. Checks whether the agent answers on `127.0.0.1:8765`.
-2. If not, launches `MuseDesk.exe` from `%LOCALAPPDATA%\MuseDesk`
-   (falling back to the pre-0.2.0 `%LOCALAPPDATA%\2BDesk\2BDesk.exe`,
-   or an exe next to this app) and waits for the panel port.
+1. Reads the agent's actually-bound panel port from
+   `%APPDATA%\MuseDesk\panel-port.txt` (written by the agent next to
+   `ui-token.txt`; the agent moves to the next free port when 8765 is
+   taken), falling back to 8765, and validates that the process there
+   really is the Muse Desk agent via its `GET /api/health` identity
+   response — it never navigates to some other local HTTP server that
+   happens to hold the port.
+2. If no healthy agent answers, launches `MuseDesk.exe` from
+   `%LOCALAPPDATA%\MuseDesk` (falling back to the pre-0.2.0
+   `%LOCALAPPDATA%\2BDesk\2BDesk.exe`, or an exe next to this app) and
+   polls again, re-reading `panel-port.txt` each time.
 3. Opens the panel in its webview. If the agent left a UI token in
    `%APPDATA%\MuseDesk\ui-token.txt` (or `panel-token.txt`), it is
-   appended as `?token=...`; `MUSEDESK_PANEL_URL` overrides the URL
-   entirely. Without a token, the panel page itself explains that it
-   must be opened from the agent's tray icon — this shell never
-   bypasses the panel's token check.
+   appended as `?t=...`. `MUSEDESK_PANEL_URL` overrides the URL
+   entirely (a loopback override is health-validated the same way).
+   Without a token, the panel page itself explains that it must be
+   opened from the agent's tray icon — this shell never bypasses the
+   panel's token check.
 4. Lives in the system tray: **Open panel** shows/focuses the window
    (and restarts the agent if it was quit), **Quit** exits the shell.
    Closing the window hides it to the tray. Quitting the shell does
@@ -54,7 +63,7 @@ it to the GitHub release on version tags).
 - Identifier: `dev.nima389.musedesk`; product name: Muse Desk.
 - Per-user install (`currentUser` NSIS mode), no administrator rights.
 - The shell holds no secrets and opens no network connections except
-  the loopback check to the agent's panel port.
+  the loopback health check to the agent's panel port.
 - Building on Linux is not supported for the Windows bundle (WebKitGTK
   system libraries would be needed even for a Linux build); use
   Windows or CI.

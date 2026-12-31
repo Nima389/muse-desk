@@ -2,6 +2,8 @@ name: Release (setup + live zip)
 
 # Builds MuseDesk.exe on Windows (MSVC), packages the release zip with
 # SHA256SUMS, and attaches both to the GitHub release on version tags.
+# A manual workflow_dispatch run only uploads a workflow artifact; it
+# never attaches to (or creates) a release.
 # The exe icon + VERSIONINFO are embedded by build.rs via the Windows
 # SDK resource compiler (rc.exe).
 #
@@ -60,8 +62,13 @@ jobs:
           Copy-Item docs/*.fa.md "$stage/docs"
           Copy-Item relay/relay.mjs, relay/package.json, relay/README.md "$stage/relay"
           Copy-Item client/*.mjs "$stage/client"
-          $exeHash = (Get-FileHash "$stage/MuseDesk.exe" -Algorithm SHA256).Hash.ToLower()
-          "$exeHash  MuseDesk.exe" | Set-Content -Encoding ascii "$stage/SHA256SUMS.txt"
+          # In-zip checksums cover both executables, verifiable after
+          # extraction with: sha256sum -c SHA256SUMS.txt
+          $exeLines = foreach ($name in @("MuseDesk.exe", "MuseDeskPanel.exe")) {
+            $hash = (Get-FileHash "$stage/$name" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $name"
+          }
+          $exeLines | Set-Content -Encoding ascii "$stage/SHA256SUMS.txt"
           Copy-Item "$stage/SHA256SUMS.txt" "$stage/SHA256SUMS"
 
       - name: Package Live portable zip
@@ -103,10 +110,12 @@ jobs:
             dist/MuseDesk-*-live-windows-x64.zip
             dist/SHA256SUMS.txt
 
+      # Tag builds only: workflow_dispatch runs stop at the artifact
+      # above and never touch a release (no hardcoded fallback tag).
       - name: Attach to GitHub release
+        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.2.0' }}
           files: |
             dist/MuseDesk-*-setup.exe
             dist/MuseDesk-*-live-windows-x64.zip

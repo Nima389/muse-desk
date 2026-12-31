@@ -5,6 +5,7 @@ use crate::risk::RiskAssessment;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -76,6 +77,29 @@ pub fn apply_trust_expiry(
     }
     *trust_until = 0;
     true
+}
+
+/// Hard cap on a trust window: 24 hours (B2). The panel API validates
+/// minutes too, but the agent never honours a longer window than this,
+/// including one persisted by an older build.
+pub const MAX_TRUST_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+#[allow(dead_code)] // for the panel API in ui.rs
+pub const MAX_TRUST_MINUTES: u64 = MAX_TRUST_WINDOW_MS / 60_000;
+
+/// Clamp a persisted trust deadline to at most now + 24h.
+pub fn clamp_trust_until(trust_until: u64, now: u64) -> u64 {
+    trust_until.min(now.saturating_add(MAX_TRUST_WINDOW_MS))
+}
+
+/// Deadline for a trust window of `minutes` starting at `now`, or None
+/// when the request is outside 1..=1440 minutes. Panel code should use
+/// this instead of open-coding the arithmetic.
+#[allow(dead_code)] // for the panel API in ui.rs
+pub fn trust_until_for_minutes(minutes: u64, now: u64) -> Option<u64> {
+    if minutes == 0 || minutes > MAX_TRUST_MINUTES {
+        return None;
+    }
+    Some(now.saturating_add(minutes * 60_000))
 }
 
 /// Outcome of a local approval request. Correction carries the user's
@@ -190,12 +214,33 @@ pub struct TerminalSession {
     /// (base_offset, bytes) ring buffer capped at 1 MiB
     pub buffer: Mutex<(u64, Vec<u8>)>,
     pub started_at: u64,
+    /// Last write/poll/output time; the sweeper kills idle terminals.
+    pub last_activity: AtomicU64,
+}
+
+/// Idle terminals are killed after this long without write/poll/output.
+pub const TERMINAL_IDLE_TIMEOUT_MS: u64 = 30 * 60 * 1000;
+
+/// Why a terminal should be swept at `now`, if at all (pure, tested).
+pub fn terminal_sweep_reason(expires_at: u64, last_activity: u64, now: u64) -> Option<&'static str> {
+    if expires_at <= now {
+        Some("expired")
+    } else if now.saturating_sub(last_activity) > TERMINAL_IDLE_TIMEOUT_MS {
+        Some("idle")
+    } else {
+        None
+    }
 }
 
 impl TerminalSession {
+    pub fn touch(&self) {
+        self.last_activity.store(now_ms(), Ordering::SeqCst);
+    }
+
     /// (running, exit_code)
     pub fn status(&self) -> (bool, Option<i64>) {
-        if let Ok(mut guard) = self.child.lock() {
+        {
+            let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(child) = guard.as_mut() {
                 return match child.try_wait() {
                     Ok(Some(status)) => (false, status.code().map(|c| c as i64)),
@@ -203,7 +248,8 @@ impl TerminalSession {
                 };
             }
         }
-        if let Ok(guard) = self.conpty.lock() {
+        {
+            let guard = self.conpty.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pty) = guard.as_ref() {
                 return match pty.exit_code() {
                     Some(code) => (false, Some(code as i64)),
@@ -217,17 +263,20 @@ impl TerminalSession {
     /// Close stdin and kill the process tree (emergency stop, expiry,
     /// terminal.kill). Idempotent.
     pub fn shutdown(&self) {
-        if let Ok(mut stdin) = self.stdin.lock() {
+        {
+            let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
             *stdin = None;
         }
         crate::platform::kill_process_tree(self.pid);
-        if let Ok(mut guard) = self.child.lock() {
+        {
+            let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(child) = guard.as_mut() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
         }
-        if let Ok(mut guard) = self.conpty.lock() {
+        {
+            let mut guard = self.conpty.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pty) = guard.as_mut() {
                 pty.terminate();
             }
@@ -277,6 +326,48 @@ pub struct Shared {
     pub inner: Mutex<State>,
     pub data_dir: PathBuf,
     audit: Mutex<AuditLog>,
+    /// Debounced config save: seq/cursor/last-seen updates set this
+    /// instead of rewriting config.json; a flusher thread persists it
+    /// periodically. Pairing/tier/settings changes still save at once.
+    config_dirty: AtomicBool,
+    /// Confirmations that are being prepared or are pending. Synthetic
+    /// input is blocked while this is > 0, closing the race where an
+    /// input command slips in before the pending entry exists and then
+    /// clicks "approve" on the popup that appears a moment later.
+    confirm_in_flight: Arc<AtomicUsize>,
+    /// Serializes seq-state.json snapshot+write so a slower writer can
+    /// never regress the persisted seq high-water marks.
+    seq_state_lock: Mutex<()>,
+}
+
+/// RAII guard for an in-flight confirmation (see Shared::begin_confirm).
+pub struct ConfirmGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl ConfirmGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        ConfirmGuard { counter }
+    }
+}
+
+impl Drop for ConfirmGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Rotate `path` to `path.1` (e.g. audit.log -> audit.log.1). The
+/// destination is deleted first: on Windows rename fails when the
+/// destination already exists, which previously made rotation a
+/// silent no-op after the first rotation and let logs grow unbounded.
+pub fn rotate_log_file(path: &Path) -> std::io::Result<()> {
+    let rotated = path.with_extension("log.1");
+    if rotated.exists() {
+        std::fs::remove_file(&rotated)?;
+    }
+    std::fs::rename(path, &rotated)
 }
 
 struct AuditLog {
@@ -714,7 +805,10 @@ impl Shared {
                 .and_then(|b| String::from_utf8(b).ok())
                 .unwrap_or_default();
             state.paused = cfg.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
-            state.trust_until = cfg.get("trust_until").and_then(|v| v.as_u64()).unwrap_or(0);
+            state.trust_until = clamp_trust_until(
+                cfg.get("trust_until").and_then(|v| v.as_u64()).unwrap_or(0),
+                now_ms(),
+            );
             state.trust_fallback = Tier::parse_fallback(
                 cfg.get("trust_fallback").and_then(|v| v.as_str()).unwrap_or("observe"),
             );
@@ -812,6 +906,32 @@ impl Shared {
                 }
             }
         }
+        // Lightweight seq/cursor persistence: seq-state.json holds the
+        // per-client seq_in/seq_out/cursor high-water marks, written
+        // synchronously on seq changes (see persist_seq_state) so the
+        // full config save can be debounced without risking AEAD nonce
+        // reuse (seq_out) or replay (seq_in) after a crash. Merge by
+        // max so neither file can regress the other.
+        if !state.clients.is_empty() {
+            if let Some(seq_state) = std::fs::read_to_string(dir.join("seq-state.json"))
+                .ok()
+                .and_then(|text| crate::json::parse(&text).ok())
+            {
+                for client in state.clients.iter_mut() {
+                    if let Some(entry) = seq_state.get(&client.fingerprint) {
+                        if let Some(v) = entry.get("seq_in").and_then(|v| v.as_u64()) {
+                            client.seq_in = client.seq_in.max(v);
+                        }
+                        if let Some(v) = entry.get("seq_out").and_then(|v| v.as_u64()) {
+                            client.seq_out = client.seq_out.max(v);
+                        }
+                        if let Some(v) = entry.get("cursor").and_then(|v| v.as_u64()) {
+                            client.cursor = client.cursor.max(v);
+                        }
+                    }
+                }
+            }
+        }
         if existing.is_none() {
             let root = default_root();
             let _ = std::fs::create_dir_all(&root);
@@ -879,6 +999,9 @@ impl Shared {
             inner: Mutex::new(state),
             data_dir: dir,
             audit: Mutex::new(AuditLog { path: audit_path, last_hash }),
+            config_dirty: AtomicBool::new(false),
+            confirm_in_flight: Arc::new(AtomicUsize::new(0)),
+            seq_state_lock: Mutex::new(()),
         });
         if save_on_load {
             // A trust window that expired while the agent was off still
@@ -894,7 +1017,7 @@ impl Shared {
     /// Called whenever status/execute/UI state is computed.
     pub fn enforce_trust_expiry(&self) -> bool {
         let changed = {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let fallback = st.trust_fallback;
             let mut tiers: Vec<Tier> = st.clients.iter().map(|c| c.tier).collect();
             let changed =
@@ -921,7 +1044,7 @@ impl Shared {
     /// the fallback tier immediately.
     pub fn end_trust(&self, decision: &str) {
         {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let fallback = st.trust_fallback;
             st.trust_until = 0;
             for client in st.clients.iter_mut() {
@@ -934,9 +1057,157 @@ impl Shared {
         self.save();
     }
 
+    /// Immediate full config save. Used for pairing, tier, trust and
+    /// settings changes, which must never wait for the debounce flush.
     pub fn save(&self) {
-        let st = self.inner.lock().unwrap();
+        // Clear dirty before snapshotting: a mark that lands during the
+        // save then correctly schedules one more flush.
+        self.config_dirty.store(false, Ordering::SeqCst);
+        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.save_locked(&st);
+    }
+
+    /// Mark config as needing a (debounced) save. For high-frequency,
+    /// low-stakes updates: relay cursor, last_seen, session expiry.
+    /// Seq high-water marks go through persist_seq_state instead.
+    pub fn mark_config_dirty(&self) {
+        self.config_dirty.store(true, Ordering::SeqCst);
+    }
+
+    /// Persist config if a debounced update is pending.
+    pub fn flush_config_if_dirty(&self) -> bool {
+        if self.config_dirty.swap(false, Ordering::SeqCst) {
+            self.save();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Synchronously persist per-client seq_in/seq_out/cursor to the
+    /// small seq-state.json. Called before a response is posted
+    /// (seq_out: nonce reuse if lost) and when a command seq is
+    /// accepted (seq_in: replay if lost). Snapshot+write are serialized
+    /// so the file can never regress.
+    pub fn persist_seq_state(&self) {
+        let _serialize = self.seq_state_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let pairs: Vec<(String, Value)> = {
+            let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            st.clients
+                .iter()
+                .map(|c| {
+                    (
+                        c.fingerprint.clone(),
+                        Value::obj(vec![
+                            ("seq_in", Value::from(c.seq_in)),
+                            ("seq_out", Value::from(c.seq_out)),
+                            ("cursor", Value::from(c.cursor)),
+                        ]),
+                    )
+                })
+                .collect()
+        };
+        let tmp = self
+            .data_dir
+            .join(format!("seq-state.json.tmp-{}", hex_encode(&random_vec(6))));
+        let target = self.data_dir.join("seq-state.json");
+        let write_result = (|| -> std::io::Result<()> {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
+            file.write_all(Value::Obj(pairs).to_string().as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &target)
+        })();
+        if write_result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Begin preparing a confirmation. The counter is incremented
+    /// before any pending entry exists and decremented when the guard
+    /// drops (after the outcome), so input.* stays blocked for the
+    /// whole window in which an approval popup may appear.
+    pub fn begin_confirm(&self) -> ConfirmGuard {
+        ConfirmGuard::new(self.confirm_in_flight.clone())
+    }
+
+    pub fn confirm_in_flight(&self) -> usize {
+        self.confirm_in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Kill and forget expired/idle terminals. Returns how many were
+    /// swept. Shutdown happens outside the state lock.
+    pub fn sweep_terminals(&self, now: u64) -> usize {
+        let swept: Vec<(String, Arc<TerminalSession>, &'static str)> = {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = st
+                .terminals
+                .iter()
+                .filter_map(|(id, t)| {
+                    terminal_sweep_reason(
+                        t.expires_at,
+                        t.last_activity.load(Ordering::SeqCst),
+                        now,
+                    )
+                    .map(|reason| (id.clone(), reason))
+                })
+                .map(|(id, _)| id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| {
+                    let reason = st.terminals.get(&id).and_then(|t| {
+                        terminal_sweep_reason(
+                            t.expires_at,
+                            t.last_activity.load(Ordering::SeqCst),
+                            now,
+                        )
+                    })?;
+                    st.terminals.remove(&id).map(|t| (id, t, reason))
+                })
+                .collect()
+        };
+        let count = swept.len();
+        for (id, session, reason) in swept {
+            session.shutdown();
+            self.audit(
+                "terminal",
+                &format!("swept-{}", reason),
+                &format!("terminal {} ({})", id, session.shell),
+            );
+        }
+        count
+    }
+
+    /// Graceful exit (tray Quit): deny every pending approval, shut
+    /// down agent terminals, audit the stop and save state. The caller
+    /// exits the process right after.
+    pub fn shutdown_for_exit(&self) {
+        let (terminals, senders): (
+            Vec<Arc<TerminalSession>>,
+            Vec<mpsc::Sender<ApprovalOutcome>>,
+        ) = {
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                st.terminals.drain().map(|(_, t)| t).collect(),
+                st.pending.values().map(|p| p.tx.clone()).collect(),
+            )
+        };
+        for tx in senders {
+            let _ = tx.send(ApprovalOutcome::Denied);
+        }
+        for t in terminals {
+            t.shutdown();
+        }
+        self.audit("agent", "stopped", "Muse Desk stopped from the tray");
+        self.persist_seq_state();
+        self.save();
     }
 
     pub fn save_locked(&self, st: &State) {
@@ -1046,7 +1317,7 @@ impl Shared {
     pub fn audit(&self, method: &str, decision: &str, detail: &str) {
         let ts = now_ms();
         let detail_trunc: String = detail.chars().take(300).collect();
-        let mut log = self.audit.lock().unwrap();
+        let mut log = self.audit.lock().unwrap_or_else(|e| e.into_inner());
         let hash_input = format!("{}|{}|{}|{}|{}", log.last_hash, ts, method, decision, detail_trunc);
         let hash = sha256_hex(hash_input.as_bytes());
         let entry = Value::obj(vec![
@@ -1058,15 +1329,14 @@ impl Shared {
             ("hash", Value::from(hash.clone())),
         ]);
         if std::fs::metadata(&log.path).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false) {
-            let rotated = log.path.with_extension("log.1");
-            let _ = std::fs::rename(&log.path, rotated);
+            let _ = rotate_log_file(&log.path);
         }
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log.path) {
             let _ = writeln!(f, "{}", entry.to_string());
         }
         log.last_hash = hash;
         drop(log);
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.audit_tail.push(entry);
         if st.audit_tail.len() > 100 {
             let excess = st.audit_tail.len() - 100;
@@ -1088,10 +1358,13 @@ impl Shared {
             self.audit(method, "auto-approved-test", summary);
             return ApprovalOutcome::Approved;
         }
+        // Counted before the pending entry is created so synthetic
+        // input is blocked for the entire confirmation window.
+        let _confirm_guard = self.begin_confirm();
         let id = hex_encode(&random_vec(8));
         let (tx, rx) = mpsc::channel::<ApprovalOutcome>();
         {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let per_client = client_fingerprint
                 .map(|fp| {
                     st.pending
@@ -1128,7 +1401,7 @@ impl Shared {
             .recv_timeout(std::time::Duration::from_secs(90))
             .unwrap_or(ApprovalOutcome::Denied);
         {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.pending.remove(&id);
         }
         match &outcome {
@@ -1148,7 +1421,7 @@ impl Shared {
 
     pub fn deny_pending_for_client(&self, fingerprint: &str) {
         let senders: Vec<mpsc::Sender<ApprovalOutcome>> = {
-            let st = self.inner.lock().unwrap();
+            let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.pending
                 .values()
                 .filter(|p| p.client_fingerprint.as_deref() == Some(fingerprint))
@@ -1168,7 +1441,7 @@ impl Shared {
             Vec<Arc<TerminalSession>>,
             Vec<mpsc::Sender<ApprovalOutcome>>,
         ) = {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.paused = true;
             st.trust_until = 0;
             st.write_windows.clear();
@@ -1195,7 +1468,7 @@ impl Shared {
 
     pub fn resume(&self) {
         {
-            let mut st = self.inner.lock().unwrap();
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.paused = false;
         }
         self.save();
@@ -1204,7 +1477,7 @@ impl Shared {
 
     pub fn resolve_pending(&self, id: &str, outcome: ApprovalOutcome) -> bool {
         let tx = {
-            let st = self.inner.lock().unwrap();
+            let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.pending.get(id).map(|p| p.tx.clone())
         };
         match tx {
@@ -1214,6 +1487,29 @@ impl Shared {
     }
 }
 
+
+/// Terminal sweeper thread: every minute, kill expired/idle terminals.
+pub fn start_terminal_sweeper(shared: Arc<Shared>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        let shared_clone = shared.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            shared_clone.sweep_terminals(now_ms());
+        }));
+    });
+}
+
+/// Debounced config flusher: persists dirty config (cursor/last-seen
+/// updates) every few seconds instead of on every relay message.
+pub fn start_config_flusher(shared: Arc<Shared>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let shared_clone = shared.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            shared_clone.flush_config_if_dirty();
+        }));
+    });
+}
 
 #[cfg(test)]
 mod tests {
@@ -1352,5 +1648,68 @@ mod tests {
         copy_missing_files(&old, &new).unwrap();
         assert_eq!(std::fs::read(new.join("config.json")).unwrap(), b"{\"paired\":\"new\"}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn trust_window_capped_at_24h() {
+        let now = 1_000_000u64;
+        assert_eq!(trust_until_for_minutes(60, now), Some(now + 3_600_000));
+        assert_eq!(trust_until_for_minutes(1440, now), Some(now + MAX_TRUST_WINDOW_MS));
+        assert_eq!(trust_until_for_minutes(1441, now), None);
+        assert_eq!(trust_until_for_minutes(10080, now), None);
+        assert_eq!(trust_until_for_minutes(0, now), None);
+        // A persisted 7-day window clamps to 24h from load time.
+        assert_eq!(
+            clamp_trust_until(now + 7 * 24 * 3600 * 1000, now),
+            now + MAX_TRUST_WINDOW_MS
+        );
+        assert_eq!(clamp_trust_until(now + 1000, now), now + 1000);
+        assert_eq!(clamp_trust_until(0, now), 0);
+    }
+
+    #[test]
+    fn terminal_sweep_reasons() {
+        let now = 10_000_000u64;
+        assert_eq!(terminal_sweep_reason(now - 1, now, now), Some("expired"));
+        assert_eq!(terminal_sweep_reason(now, now, now), Some("expired"));
+        assert_eq!(
+            terminal_sweep_reason(now + 1000, now - TERMINAL_IDLE_TIMEOUT_MS - 1, now),
+            Some("idle")
+        );
+        assert_eq!(terminal_sweep_reason(now + 1000, now, now), None);
+        assert_eq!(
+            terminal_sweep_reason(now + 1000, now - TERMINAL_IDLE_TIMEOUT_MS, now),
+            None
+        );
+    }
+
+    #[test]
+    fn rotate_log_file_replaces_existing_destination() {
+        let base = std::env::temp_dir().join(format!(
+            "musedesk-rotate-test-{}",
+            hex_encode(&random_vec(6))
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let log = base.join("audit.log");
+        let rotated = base.join("audit.log.1");
+        std::fs::write(&log, b"new").unwrap();
+        std::fs::write(&rotated, b"old").unwrap();
+        // Second rotation: destination already exists (Windows rename
+        // would fail without the delete-first step).
+        rotate_log_file(&log).unwrap();
+        assert!(!log.exists());
+        assert_eq!(std::fs::read(&rotated).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn confirm_guard_counts_in_flight() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        {
+            let _g1 = ConfirmGuard::new(counter.clone());
+            let _g2 = ConfirmGuard::new(counter.clone());
+            assert_eq!(counter.load(Ordering::SeqCst), 2);
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
     }
 }

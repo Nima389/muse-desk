@@ -101,6 +101,24 @@ fn summary(method: &str, params: &Value) -> String {
         }
         "file.delete" => format!("حذف فایل: {}", s("path")),
         "file.mkdir" => format!("ساخت پوشه: {}", s("path")),
+        "terminal.write" => {
+            // Audit must show what was typed into an approved terminal:
+            // truncated text plus a hash of the full input, so a long
+            // paste is identifiable without flooding the audit log.
+            let data = s("data");
+            let truncated: String = data.chars().take(120).collect();
+            format!(
+                "نوشتن در ترمینال {} ({} بایت، sha256={}): {:?}{}",
+                s("id"),
+                data.len(),
+                sha256_hex(data.as_bytes()),
+                truncated,
+                if data.chars().count() > 120 { "…" } else { "" }
+            )
+        }
+        "terminal.poll" | "terminal.kill" => {
+            format!("{} ترمینال {}", method, s("id"))
+        }
         "file.open" => format!("باز کردن فایل با برنامه پیش‌فرض ویندوز: {}", s("path")),
         "project.task" => format!("اجرای تسک پروژه «{}» / «{}»", s("name"), s("task")),
         "clipboard.read" => "خواندن محتوای کلیپ‌بورد".to_string(),
@@ -162,7 +180,7 @@ fn approval_summary(shared: &Arc<Shared>, fingerprint: &str, method: &str, param
         let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let task = params.get("task").and_then(|v| v.as_str()).unwrap_or("");
         let command = {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.projects
                 .iter()
                 .find(|p| p.name == name)
@@ -173,7 +191,7 @@ fn approval_summary(shared: &Arc<Shared>, fingerprint: &str, method: &str, param
         }
     }
     let client_label = {
-        let st = shared.inner.lock().unwrap();
+        let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.clients
             .iter()
             .find(|c| c.fingerprint == fingerprint)
@@ -189,7 +207,7 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
     shared.enforce_trust_expiry();
     let class = classify(method).ok_or_else(|| err("unknown_method", format!("متد ناشناخته: {}", method)))?;
     let (tier, paused, trust_active) = {
-        let st = shared.inner.lock().unwrap();
+        let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         let tier = st
             .clients
             .iter()
@@ -201,6 +219,20 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
     if paused && method != "ping" {
         shared.audit(method, "denied-paused", &summary(method, params));
         return Err(err("paused", "دسترسی Muse توسط کاربر متوقف شده است"));
+    }
+    // Muse Desk's own processes (agent, panel, popup, children) can
+    // never be killed through process.kill; refuse before bothering
+    // the user with an approval popup for it.
+    if method == "process.kill" {
+        if let Some(pid) = params.get("pid").and_then(|v| v.as_u64()) {
+            if pid <= 4 || platform::is_protected_process(pid as u32) {
+                shared.audit(method, "denied-protected", &summary(method, params));
+                return Err(err(
+                    "permission_denied",
+                    "بستن فرایندهای خود Muse Desk (پنل/پاپ‌آپ/فرزندانش) مجاز نیست",
+                ));
+            }
+        }
     }
     match class {
         Class::Observe => {}
@@ -228,7 +260,7 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
             let chunk_window = if method == "file.write_chunk" && !auto {
                 let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
                 let now = now_ms();
-                let mut st = shared.inner.lock().unwrap();
+                let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 st.write_windows.retain(|(_, _, exp)| *exp > now);
                 st.write_windows
                     .iter()
@@ -240,6 +272,11 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
                 shared.audit(method, "chunk-window", &summary(method, params));
             }
             if !auto && !chunk_window {
+                // Counted before the pending entry exists (and before
+                // the summary/risk work) so a concurrent input.* can
+                // never slip through and click this approval. The
+                // guard drops at the end of this block, before dispatch.
+                let _confirm_guard = shared.begin_confirm();
                 let text = approval_summary(shared, fingerprint, method, params);
                 // Risk assessment over params; project.task gets its
                 // real command injected so shell patterns are scored.
@@ -248,7 +285,7 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
                     let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let task = params.get("task").and_then(|v| v.as_str()).unwrap_or("");
                     let command = {
-                        let st = shared.inner.lock().unwrap();
+                        let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                         st.projects
                             .iter()
                             .find(|p| p.name == name)
@@ -269,7 +306,7 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
-                            let mut st = shared.inner.lock().unwrap();
+                            let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                             st.write_windows
                                 .retain(|(fp, p, _)| !(fp == fingerprint && *p == path));
                             st.write_windows.push((
@@ -298,7 +335,7 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
             // Re-validate after the (possibly long) approval wait: emergency
             // stop, revoke or a tier downgrade during the wait must win.
             let (tier_now, paused_now) = {
-                let st = shared.inner.lock().unwrap();
+                let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let tier_now = st
                     .clients
                     .iter()
@@ -347,7 +384,7 @@ fn param_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, (String, Strin
 fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Value) -> CmdResult {
     match method {
         "ping" => {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             Ok(Value::obj(vec![
                 ("pong", Value::from(true)),
                 ("paused", Value::from(st.paused)),
@@ -357,7 +394,7 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
             ]))
         }
         "agent.status" => {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             Ok(Value::obj(vec![
                 ("paused", Value::from(st.paused)),
                 ("version", Value::from(env!("CARGO_PKG_VERSION"))),
@@ -401,8 +438,11 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
                 .get("pid")
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| err("bad_params", "pid لازم است"))? as u32;
-            if pid <= 4 || pid == std::process::id() {
-                return Err(err("permission_denied", "بستن این فرایند مجاز نیست"));
+            if pid <= 4 || platform::is_protected_process(pid) {
+                return Err(err(
+                    "permission_denied",
+                    "بستن فرایندهای خود Muse Desk (پنل/پاپ‌آپ/فرزندانش) مجاز نیست",
+                ));
             }
             platform::kill_process_tree(pid);
             Ok(Value::obj(vec![("killed", Value::from(pid as u64))]))
@@ -456,9 +496,24 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
             Ok(Value::obj(vec![("opened", Value::from(path.to_string_lossy().to_string()))]))
         }
         "notify.send" => {
-            let title = params.get("title").and_then(|v| v.as_str()).unwrap_or("Muse Desk");
-            let body = param_str(params, "body")?;
-            let delivered = platform::notify(title, body);
+            // B4: fixed sender label so a client cannot impersonate system
+            // notifications (e.g. "Windows Update"); length caps on both.
+            let client_name = {
+                let cfg = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+                cfg.clients
+                    .iter()
+                    .find(|c| c.fingerprint == fingerprint)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| fingerprint.to_string())
+            };
+            let raw_title = params.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let title: String = format!("[Muse — {}] {}", client_name, raw_title)
+                .chars()
+                .take(120)
+                .collect();
+            let body_raw = param_str(params, "body")?;
+            let body: String = body_raw.chars().take(500).collect();
+            let delivered = platform::notify(&title, &body);
             Ok(Value::obj(vec![("delivered", Value::from(delivered))]))
         }
         "clipboard.read" => {
@@ -502,7 +557,8 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
             ]))
         }
         "input.move" | "input.click" | "input.type" | "input.key" | "input.scroll"
-            if shared.inner.lock().unwrap().pending.len() > 0 =>
+            if shared.confirm_in_flight() > 0
+                || shared.inner.lock().unwrap_or_else(|e| e.into_inner()).pending.len() > 0 =>
         {
             // Synthetic input must not be usable to click "approve" on
             // another pending request.
@@ -554,7 +610,7 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
         "terminal.poll" => terminal_poll(shared, fingerprint, params),
         "terminal.kill" => terminal_kill(shared, fingerprint, params),
         "terminal.list" => {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             let list: Vec<Value> = st
                 .terminals
                 .values()
@@ -601,7 +657,7 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
         "update.check" => crate::update::update_check(),
         "update.apply" => crate::update::update_apply(shared, params),
         "project.list" => {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             let list: Vec<Value> = st
                 .projects
                 .iter()
@@ -622,7 +678,7 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
             let name = param_str(params, "name")?;
             let editor = params.get("editor").and_then(|v| v.as_str()).unwrap_or("code");
             let project = {
-                let st = shared.inner.lock().unwrap();
+                let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 st.projects.iter().find(|p| p.name == name).cloned()
             }
             .ok_or_else(|| err("not_found", format!("پروژه {} ثبت نشده است", name)))?;
@@ -649,7 +705,7 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
             let name = param_str(params, "name")?;
             let task = param_str(params, "task")?;
             let project = {
-                let st = shared.inner.lock().unwrap();
+                let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                 st.projects.iter().find(|p| p.name == name).cloned()
             }
             .ok_or_else(|| err("not_found", format!("پروژه {} ثبت نشده است", name)))?;
@@ -664,7 +720,7 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
         }
         "audit.tail" => {
             let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             let tail: Vec<Value> = st
                 .audit_tail
                 .iter()
@@ -768,7 +824,7 @@ fn shell_exec(shared: &Arc<Shared>, params: &Value) -> CmdResult {
     let cwd = match params.get("cwd").and_then(|v| v.as_str()) {
         Some(p) => resolve_path(shared, p, true)?,
         None => {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             PathBuf::from(st.roots.first().cloned().unwrap_or_else(|| ".".into()))
         }
     };
@@ -813,6 +869,7 @@ pub fn run_shell(command: &str, shell: &str, cwd: &Path, timeout_ms: u64) -> Cmd
     let mut stderr_pipe = child.stderr.take().unwrap();
     let out_thread = std::thread::spawn(move || read_capped_stream(&mut stdout_pipe, 256 * 1024));
     let err_thread = std::thread::spawn(move || read_capped_stream(&mut stderr_pipe, 256 * 1024));
+    // (bytes, truncated) per stream; see read_capped_stream.
     let started = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -829,19 +886,27 @@ pub fn run_shell(command: &str, shell: &str, cwd: &Path, timeout_ms: u64) -> Cmd
             Err(e) => return Err(err("wait_failed", e.to_string())),
         }
     };
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    let (stdout, stdout_truncated) = out_thread.join().unwrap_or_default();
+    let (stderr, stderr_truncated) = err_thread.join().unwrap_or_default();
     Ok(Value::obj(vec![
         ("exit_code", status.and_then(|s| s.code()).map(|c| Value::from(c as i64)).unwrap_or(Value::Null)),
         ("timed_out", Value::from(status.is_none())),
         ("stdout", Value::from(String::from_utf8_lossy(&stdout).to_string())),
         ("stderr", Value::from(String::from_utf8_lossy(&stderr).to_string())),
+        // True when output hit the 256 KiB cap and was cut; the caller
+        // must not treat stdout/stderr as complete.
+        ("truncated", Value::from(stdout_truncated || stderr_truncated)),
+        ("stdout_truncated", Value::from(stdout_truncated)),
+        ("stderr_truncated", Value::from(stderr_truncated)),
         ("duration_ms", Value::from(started.elapsed().as_millis() as u64)),
     ]))
 }
 
-fn read_capped_stream<R: Read>(reader: &mut R, cap: usize) -> Vec<u8> {
+/// Read a stream keeping at most `cap` bytes. Returns the kept bytes
+/// and whether anything was dropped (total output exceeded the cap).
+fn read_capped_stream<R: Read>(reader: &mut R, cap: usize) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
+    let mut truncated = false;
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf) {
@@ -850,13 +915,18 @@ fn read_capped_stream<R: Read>(reader: &mut R, cap: usize) -> Vec<u8> {
                 if out.len() < cap {
                     let take = (cap - out.len()).min(n);
                     out.extend_from_slice(&buf[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
                 }
                 // keep draining so the child does not block on a full pipe
             }
             Err(_) => break,
         }
     }
-    out
+    (out, truncated)
 }
 
 fn terminal_create(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> CmdResult {
@@ -867,7 +937,7 @@ fn terminal_create(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> C
     let cwd = match params.get("cwd").and_then(|v| v.as_str()) {
         Some(p) => resolve_path(shared, p, true)?,
         None => {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             PathBuf::from(st.roots.first().cloned().unwrap_or_else(|| ".".into()))
         }
     };
@@ -970,6 +1040,7 @@ fn terminal_create(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> C
         stdin: std::sync::Mutex::new(stdin),
         buffer: std::sync::Mutex::new((0, Vec::new())),
         started_at: now_ms(),
+        last_activity: std::sync::atomic::AtomicU64::new(now_ms()),
     });
     for mut pipe in pipes {
         let session_clone = session.clone();
@@ -979,7 +1050,8 @@ fn terminal_create(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> C
                 match pipe.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let mut guard = session_clone.buffer.lock().unwrap();
+                        session_clone.touch();
+                        let mut guard = session_clone.buffer.lock().unwrap_or_else(|e| e.into_inner());
                         guard.1.extend_from_slice(&buf[..n]);
                         if guard.1.len() > 1024 * 1024 {
                             let drop = guard.1.len() - 1024 * 1024;
@@ -992,7 +1064,7 @@ fn terminal_create(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> C
         });
     }
     {
-        let mut st = shared.inner.lock().unwrap();
+        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.terminals.insert(id.clone(), session);
     }
     Ok(Value::obj(vec![
@@ -1011,7 +1083,7 @@ fn get_terminal(
 ) -> Result<Arc<TerminalSession>, (String, String)> {
     let id = param_str(params, "id")?;
     let session = {
-        let st = shared.inner.lock().unwrap();
+        let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.terminals.get(id).cloned()
     }
     .ok_or_else(|| err("not_found", format!("ترمینال {} وجود ندارد", id)))?;
@@ -1022,7 +1094,7 @@ fn get_terminal(
     }
     if session.expires_at <= now_ms() {
         let removed = {
-            let mut st = shared.inner.lock().unwrap();
+            let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.terminals.remove(id)
         };
         if let Some(session) = removed {
@@ -1035,11 +1107,12 @@ fn get_terminal(
 
 fn terminal_write(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> CmdResult {
     let session = get_terminal(shared, fingerprint, params)?;
+    session.touch();
     let data = param_str(params, "data")?;
     if data.len() > 64_000 {
         return Err(err("bad_params", "داده بیش از حد بزرگ است"));
     }
-    let mut stdin_guard = session.stdin.lock().unwrap();
+    let mut stdin_guard = session.stdin.lock().unwrap_or_else(|e| e.into_inner());
     match stdin_guard.as_mut() {
         Some(stdin) => {
             stdin
@@ -1054,9 +1127,10 @@ fn terminal_write(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> Cm
 
 fn terminal_poll(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> CmdResult {
     let session = get_terminal(shared, fingerprint, params)?;
+    session.touch();
     let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0);
     let (data, next_offset) = {
-        let guard = session.buffer.lock().unwrap();
+        let guard = session.buffer.lock().unwrap_or_else(|e| e.into_inner());
         let (base, bytes) = &*guard;
         let start = if offset <= *base {
             0
@@ -1085,7 +1159,7 @@ fn terminal_kill(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> Cmd
     let id = param_str(params, "id")?.to_string();
     let session = get_terminal(shared, fingerprint, params)?;
     {
-        let mut st = shared.inner.lock().unwrap();
+        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.terminals.remove(&id);
     }
     session.shutdown();
@@ -1094,7 +1168,7 @@ fn terminal_kill(shared: &Arc<Shared>, fingerprint: &str, params: &Value) -> Cmd
 
 // ---------- files ----------
 fn allowed_bases(shared: &Arc<Shared>) -> Vec<PathBuf> {
-    let st = shared.inner.lock().unwrap();
+    let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
     let mut bases: Vec<PathBuf> = st.roots.iter().map(PathBuf::from).collect();
     for p in &st.projects {
         bases.push(PathBuf::from(&p.path));
@@ -1532,4 +1606,39 @@ mod tests {
         assert!(validate_write_offset(0, 1).is_err());
     }
 
+
+    #[test]
+    fn terminal_write_summary_audits_truncated_text_and_hash() {
+        let params = Value::obj(vec![
+            ("id", Value::from("abc123")),
+            ("data", Value::from("echo hello\n")),
+        ]);
+        let text = summary("terminal.write", &params);
+        assert!(text.contains("echo hello"), "audit summary missing typed text: {}", text);
+        assert!(text.contains(&sha256_hex(b"echo hello\n")));
+        // Long input is truncated in the summary but hash covers all of it.
+        let long = "x".repeat(500);
+        let params = Value::obj(vec![
+            ("id", Value::from("abc123")),
+            ("data", Value::from(long.clone())),
+        ]);
+        let text = summary("terminal.write", &params);
+        assert!(text.len() < 400, "summary not truncated: {} chars", text.len());
+        assert!(text.contains(&sha256_hex(long.as_bytes())));
+    }
+
+    #[test]
+    fn capped_stream_reports_truncation() {
+        let data = vec![b'a'; 1000];
+        let (out, truncated) = read_capped_stream(&mut &data[..], 100);
+        assert_eq!(out.len(), 100);
+        assert!(truncated);
+        let (out, truncated) = read_capped_stream(&mut &data[..], 2000);
+        assert_eq!(out.len(), 1000);
+        assert!(!truncated);
+        // Exactly at the cap is not truncated.
+        let (out, truncated) = read_capped_stream(&mut &data[..], 1000);
+        assert_eq!(out.len(), 1000);
+        assert!(!truncated);
+    }
 }

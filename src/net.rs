@@ -9,7 +9,7 @@ use crate::state::{
     ApprovalOutcome, Client, Shared, Tier, AAD_A2C_V1, AAD_A2C_V2,
     AAD_C2A_V1, AAD_C2A_V2, AAD_PAIR_V1, AAD_PAIR_V2,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -509,13 +509,18 @@ mod winhttp {
 }
 
 // ---------- relay mailbox helpers ----------
+/// Relay base + credential. The base may carry a path — an API
+/// key's dedicated URL is `https://host/k/<key-id>` — and mailbox
+/// URLs are built as `{base}/v1/mailbox/{id}/messages`, so keyed
+/// and legacy relays share this code unchanged. The credential
+/// (API key or legacy token) is sent as `Authorization: Bearer …`.
 fn relay_config(shared: &Arc<Shared>) -> (String, String) {
-    let st = shared.inner.lock().unwrap();
+    let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
     (st.relay_url.trim_end_matches('/').to_string(), st.relay_token.clone())
 }
 
 fn set_relay_status(shared: &Arc<Shared>, connected: bool, error: &str) {
-    let mut st = shared.inner.lock().unwrap();
+    let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
     st.relay_connected = connected;
     st.relay_last_error = error.to_string();
 }
@@ -545,7 +550,7 @@ fn is_transient_status(status: u16) -> bool {
 /// Short panel-friendly error; never leaks raw HTML bodies.
 fn relay_http_error(shared: &Arc<Shared>, method: &str, status: u16, body: &str) -> RelayError {
     if is_transient_status(status) {
-        let lang = shared.inner.lock().unwrap().language.clone();
+        let lang = shared.inner.lock().unwrap_or_else(|e| e.into_inner()).language.clone();
         let msg = if lang == "en" {
             format!("Relay temporarily unavailable (HTTP {}); retrying automatically.", status)
         } else {
@@ -566,9 +571,19 @@ fn relay_http_error(shared: &Arc<Shared>, method: &str, status: u16, body: &str)
     }
 }
 
+/// True only for deepnoteproject.com itself or a subdomain of it.
+/// A substring check would also match evil-deepnoteproject.com or
+/// deepnoteproject.com.evil.example and apply Deepnote poll timing
+/// (and trust assumptions) to a look-alike host.
+fn is_deepnote_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_lowercase();
+    host == "deepnoteproject.com" || host.ends_with(".deepnoteproject.com")
+}
+
 fn relay_is_deepnote(shared: &Arc<Shared>) -> bool {
-    let st = shared.inner.lock().unwrap();
-    st.relay_preset == "deepnote" || st.relay_url.contains("deepnoteproject.com")
+    let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
+    st.relay_preset == "deepnote"
+        || parse_url(&st.relay_url).map(|u| is_deepnote_host(&u.host)).unwrap_or(false)
 }
 
 /// Deepnote's gateway 504s on long polls; cap its wait at 5s.
@@ -587,7 +602,7 @@ fn note_relay_error(shared: &Arc<Shared>, e: &RelayError, consecutive: &mut u32)
     if e.transient {
         let wait = transient_backoff_s(*consecutive);
         *consecutive = consecutive.saturating_add(1);
-        let mut st = shared.inner.lock().unwrap();
+        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.relay_last_error = e.message.clone();
         wait
     } else {
@@ -644,6 +659,209 @@ fn relay_poll(
         }
     }
     Ok(out)
+}
+
+// ---------- response retry queue (A5) ----------
+// A response whose POST fails (relay 5xx, network drop) is queued and
+// retried in the background with backoff instead of being lost after
+// a few inline tries. Only after every retry fails is it audited as
+// response-lost. Retrying the identical envelope is safe: if the
+// first POST actually landed, the client skips the duplicate seq.
+struct QueuedPost {
+    shared: Arc<Shared>,
+    mailbox: String,
+    envelope: Value,
+    /// Human/audit label, e.g. "response <id>" or "pair_accept".
+    label: String,
+    /// Retries already attempted from the queue.
+    attempts: u32,
+    next_at_ms: u64,
+}
+
+static RESPONSE_QUEUE: Mutex<Vec<QueuedPost>> = Mutex::new(Vec::new());
+static RESPONSE_QUEUE_THREAD: std::sync::Once = std::sync::Once::new();
+const RESPONSE_QUEUE_MAX: usize = 256;
+const RESPONSE_QUEUE_MAX_RETRIES: u32 = 8;
+
+/// Delay before retry number `attempt` (0-based) from the queue.
+fn response_retry_delay_s(attempt: u32) -> u64 {
+    [2, 5, 10, 20, 40, 60, 60, 60][(attempt as usize).min(7)]
+}
+
+fn enqueue_response_retry(
+    shared: &Arc<Shared>,
+    mailbox: String,
+    envelope: Value,
+    label: String,
+) {
+    RESPONSE_QUEUE_THREAD.call_once(|| {
+        std::thread::spawn(response_queue_loop);
+    });
+    let dropped = {
+        let mut queue = RESPONSE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        queue.push(QueuedPost {
+            shared: shared.clone(),
+            mailbox,
+            envelope,
+            label,
+            attempts: 0,
+            next_at_ms: now_ms() + response_retry_delay_s(0) * 1000,
+        });
+        if queue.len() > RESPONSE_QUEUE_MAX {
+            // Bounded memory beats unbounded retry: drop the oldest
+            // and audit it as lost rather than silently forgetting.
+            Some(queue.remove(0))
+        } else {
+            None
+        }
+    };
+    if let Some(dropped) = dropped {
+        dropped.shared.audit(
+            "relay",
+            "response-lost",
+            &format!("{} (queue full, dropped)", dropped.label),
+        );
+    }
+}
+
+fn response_queue_loop() {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let due: Vec<QueuedPost> = {
+            let mut queue = RESPONSE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            let now = now_ms();
+            let mut due = Vec::new();
+            let mut i = 0;
+            while i < queue.len() {
+                if queue[i].next_at_ms <= now {
+                    due.push(queue.remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            due
+        };
+        for mut item in due {
+            let shared = item.shared.clone();
+            let mailbox = item.mailbox.clone();
+            let envelope = item.envelope.clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                relay_post(&shared, &mailbox, &envelope)
+            }));
+            match result {
+                Ok(Ok(())) => {
+                    set_relay_status(&item.shared, true, "");
+                }
+                Ok(Err(e)) => {
+                    set_relay_status(&item.shared, false, &e.message);
+                    item.attempts += 1;
+                    if item.attempts >= RESPONSE_QUEUE_MAX_RETRIES {
+                        item.shared.audit(
+                            "relay",
+                            "response-lost",
+                            &format!(
+                                "{} after {} retries: {}",
+                                item.label, item.attempts, e.message
+                            ),
+                        );
+                    } else {
+                        item.next_at_ms =
+                            now_ms() + response_retry_delay_s(item.attempts) * 1000;
+                        let mut queue =
+                            RESPONSE_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                        queue.push(item);
+                    }
+                }
+                Err(_) => {
+                    item.shared.audit(
+                        "relay",
+                        "response-lost",
+                        &format!("{} (panic during retry)", item.label),
+                    );
+                }
+            }
+        }
+    }
+}
+
+// ---------- idempotency cache (A5) ----------
+// Last completed response per (client fingerprint, request id), kept
+// for a few minutes. A duplicate id (client retry after a timeout,
+// under a fresh seq) returns the cached response under a fresh
+// response seq instead of executing twice. An id that is still
+// executing is reported as duplicate-in-progress rather than starting
+// a second execution (or a second approval popup).
+const RESPONSE_CACHE_TTL_MS: u64 = 5 * 60 * 1000;
+const RESPONSE_CACHE_MAX: usize = 128;
+const IN_FLIGHT_STALE_MS: u64 = 15 * 60 * 1000;
+
+struct ResponseCache {
+    completed: HashMap<(String, String), (u64, Value)>,
+    in_flight: HashMap<(String, String), u64>,
+}
+
+static RESPONSE_CACHE: Mutex<Option<ResponseCache>> = Mutex::new(None);
+
+enum CacheLookup {
+    Hit(Value),
+    InFlight,
+    Miss,
+}
+
+fn cache_lookup(fingerprint: &str, id: &str, now: u64) -> CacheLookup {
+    let mut guard = RESPONSE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(|| ResponseCache {
+        completed: HashMap::new(),
+        in_flight: HashMap::new(),
+    });
+    cache
+        .completed
+        .retain(|_, (stored_at, _)| now.saturating_sub(*stored_at) <= RESPONSE_CACHE_TTL_MS);
+    cache
+        .in_flight
+        .retain(|_, started_at| now.saturating_sub(*started_at) <= IN_FLIGHT_STALE_MS);
+    let key = (fingerprint.to_string(), id.to_string());
+    if let Some((_, response)) = cache.completed.get(&key) {
+        return CacheLookup::Hit(response.clone());
+    }
+    if cache.in_flight.contains_key(&key) {
+        return CacheLookup::InFlight;
+    }
+    cache.in_flight.insert(key, now);
+    CacheLookup::Miss
+}
+
+fn cache_store(fingerprint: &str, id: &str, response: Value, now: u64) {
+    let mut guard = RESPONSE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(|| ResponseCache {
+        completed: HashMap::new(),
+        in_flight: HashMap::new(),
+    });
+    let key = (fingerprint.to_string(), id.to_string());
+    cache.in_flight.remove(&key);
+    cache.completed.insert(key, (now, response));
+    if cache.completed.len() > RESPONSE_CACHE_MAX {
+        // Evict oldest entries until back under the cap.
+        let mut by_age: Vec<((String, String), u64)> = cache
+            .completed
+            .iter()
+            .map(|(k, (stored_at, _))| (k.clone(), *stored_at))
+            .collect();
+        by_age.sort_by_key(|(_, stored_at)| *stored_at);
+        let excess = cache.completed.len() - RESPONSE_CACHE_MAX;
+        for (key, _) in by_age.into_iter().take(excess) {
+            cache.completed.remove(&key);
+        }
+    }
+}
+
+fn cache_release_in_flight(fingerprint: &str, id: &str) {
+    let mut guard = RESPONSE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cache) = guard.as_mut() {
+        cache
+            .in_flight
+            .remove(&(fingerprint.to_string(), id.to_string()));
+    }
 }
 
 fn nonce_for_seq(seq: u64) -> [u8; 12] {
@@ -784,7 +1002,7 @@ fn pair_key(secret: &[u8], labels: &PairLabels) -> [u8; 32] {
 pub fn start_pairing_loop(shared: Arc<Shared>) {
     std::thread::spawn(move || loop {
         let pairing = {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.pairing
                 .as_ref()
                 .map(|p| (p.secret.clone(), p.expires_at, p.cursor, p.cursor_v2))
@@ -794,7 +1012,7 @@ pub fn start_pairing_loop(shared: Arc<Shared>) {
             continue;
         };
         if now_ms() > expires_at {
-            let mut st = shared.inner.lock().unwrap();
+            let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.pairing = None;
             drop(st);
             shared.audit("pairing", "expired", "کد جفت‌سازی منقضی شد");
@@ -814,7 +1032,7 @@ pub fn start_pairing_loop(shared: Arc<Shared>) {
                     set_relay_status(&shared, true, "");
                     for (msg_cursor, env) in messages {
                         {
-                            let mut st = shared.inner.lock().unwrap();
+                            let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(p) = st.pairing.as_mut() {
                                 if labels.version == 2 {
                                     p.cursor_v2 = msg_cursor;
@@ -839,14 +1057,31 @@ pub fn start_pairing_loop(shared: Arc<Shared>) {
                         if hello.get("type").and_then(|v| v.as_str()) != Some("pair_hello") {
                             continue;
                         }
-                        handle_pair_hello(&shared, &key, &mailbox, &hello, labels);
+                        let shared_clone = shared.clone();
+                        let mailbox_clone = mailbox.clone();
+                        let hello_clone = hello.clone();
+                        let key_clone = key;
+                        let labels_ref = labels;
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            handle_pair_hello(
+                                &shared_clone,
+                                &key_clone,
+                                &mailbox_clone,
+                                &hello_clone,
+                                labels_ref,
+                            )
+                        }))
+                        .is_err()
+                        {
+                            shared.audit("pairing", "panic", "pair hello handler panicked");
+                        }
                         handled = true;
                         break;
                     }
                 }
                 Err(e) => {
                     if e.transient {
-                        let mut st = shared.inner.lock().unwrap();
+                        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                         st.relay_last_error = e.message.clone();
                     } else {
                         set_relay_status(&shared, false, &e.message);
@@ -901,7 +1136,7 @@ fn handle_pair_hello(
     // Reject low-order public keys before bothering the user: the shared
     // secret must not be all zero.
     {
-        let device_priv = shared.inner.lock().unwrap().device_priv;
+        let device_priv = shared.inner.lock().unwrap_or_else(|e| e.into_inner()).device_priv;
         if is_zero(&x25519(&device_priv, &client_pub)) {
             shared.audit("pairing", "rejected-bad-key", &client_name);
             return;
@@ -922,6 +1157,9 @@ fn handle_pair_hello(
             k
         });
 
+    // Counted before the pending entry exists so synthetic input
+    // cannot click this approval either (see commands::execute).
+    let confirm_guard = shared.begin_confirm();
     let summary = format!(
         "جفت‌سازی دستگاه «{}» (اثر انگشت {}، پروتکل v{}) با سطح دسترسی «فقط مشاهده»",
         client_name, fingerprint, proto
@@ -929,10 +1167,11 @@ fn handle_pair_hello(
     let risk = crate::risk::assess("pairing", &Value::Obj(vec![]));
     let outcome = shared.request_approval("pairing", &summary, None, &risk);
     let approved = outcome == ApprovalOutcome::Approved;
+    drop(confirm_guard);
 
     let device_nonce = random_vec(16);
     let (device_priv, device_name) = {
-        let st = shared.inner.lock().unwrap();
+        let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         (st.device_priv, st.device_name.clone())
     };
     let device_pub = x25519_public(&device_priv);
@@ -965,7 +1204,7 @@ fn handle_pair_hello(
         };
         let session_active = session.is_some();
         {
-            let mut st = shared.inner.lock().unwrap();
+            let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.clients.retain(|c| c.fingerprint != fingerprint);
             st.clients.push(Client {
                 name: client_name.clone(),
@@ -988,7 +1227,10 @@ fn handle_pair_hello(
             });
             st.pairing = None;
         }
+        // Pairing saves immediately (never debounced), and the seq
+        // high-water marks reset with the new session keys.
         shared.save();
+        shared.persist_seq_state();
         shared.audit("pairing", "paired", &summary);
         crate::platform::notify("Muse Desk", &format!("دستگاه {} جفت شد", client_name));
         let mut pairs = vec![
@@ -1023,7 +1265,7 @@ fn handle_pair_hello(
         Value::obj(pairs)
     } else {
         {
-            let mut st = shared.inner.lock().unwrap();
+            let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.pairing = None;
         }
         shared.audit("pairing", "rejected", &summary);
@@ -1034,23 +1276,63 @@ fn handle_pair_hello(
     random_bytes(&mut nonce);
     let ct = aead_encrypt(pair_key, &nonce, labels.aad, reply.to_string().as_bytes());
     let env = envelope_v("agent", 0, &nonce, &ct, labels.version);
-    if let Err(e) = relay_post(shared, mailbox, &env) {
-        set_relay_status(shared, false, &e.message);
+    // pair_accept/pair_reject: 3 tries with backoff, then the response
+    // retry queue. Losing this message strands a paired client that
+    // never learns the device key/nonce.
+    let label = reply
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("pair_reply")
+        .to_string();
+    let mut last_error = None;
+    for attempt in 0..3 {
+        match relay_post(shared, mailbox, &env) {
+            Ok(()) => {
+                last_error = None;
+                break;
+            }
+            Err(e) => {
+                set_relay_status(shared, false, &e.message);
+                last_error = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_secs(1 << attempt));
+                }
+            }
+        }
+    }
+    if last_error.is_some() {
+        enqueue_response_retry(shared, mailbox.to_string(), env, label);
     }
 }
 
 // ---------- per-client command loops ----------
 static RUNNING_CLIENTS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
+/// Removes the fingerprint from RUNNING_CLIENTS when the client loop
+/// ends for any reason (revoke, panic, early return), so the manager
+/// can respawn it if the client is still paired.
+struct RunningClientGuard {
+    fingerprint: String,
+}
+
+impl Drop for RunningClientGuard {
+    fn drop(&mut self) {
+        let mut guard = RUNNING_CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(set) = guard.as_mut() {
+            set.remove(&self.fingerprint);
+        }
+    }
+}
+
 pub fn start_client_manager(shared: Arc<Shared>) {
     std::thread::spawn(move || loop {
         let fingerprints: Vec<String> = {
-            let st = shared.inner.lock().unwrap();
+            let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.clients.iter().map(|c| c.fingerprint.clone()).collect()
         };
         for fp in fingerprints {
             let should_spawn = {
-                let mut guard = RUNNING_CLIENTS.lock().unwrap();
+                let mut guard = RUNNING_CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
                 let set = guard.get_or_insert_with(HashSet::new);
                 set.insert(fp.clone())
             };
@@ -1064,7 +1346,7 @@ pub fn start_client_manager(shared: Arc<Shared>) {
 }
 
 fn get_client(shared: &Arc<Shared>, fingerprint: &str) -> Option<Client> {
-    let st = shared.inner.lock().unwrap();
+    let st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
     st.clients.iter().find(|c| c.fingerprint == fingerprint).cloned()
 }
 
@@ -1072,7 +1354,7 @@ fn get_client(shared: &Arc<Shared>, fingerprint: &str) -> Option<Client> {
 /// commands then fall back to the v1 mailbox until a new hello.
 fn expire_session_if_stale(shared: &Arc<Shared>, fingerprint: &str) {
     let expired = {
-        let mut st = shared.inner.lock().unwrap();
+        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         match st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
             Some(c) => match &c.session {
                 Some(s) if !s.is_fresh(now_ms()) => {
@@ -1085,20 +1367,22 @@ fn expire_session_if_stale(shared: &Arc<Shared>, fingerprint: &str) {
         }
     };
     if expired {
-        shared.save();
+        // Session material is not persisted; only the debounced
+        // config flush needs to know something changed.
+        shared.mark_config_dirty();
         shared.audit("session", "session-expired", fingerprint);
     }
 }
 
 fn client_loop(shared: Arc<Shared>, fingerprint: String) {
+    // Cleanup on every exit path, including panic.
+    let _running_guard = RunningClientGuard {
+        fingerprint: fingerprint.clone(),
+    };
     let mut transient_failures: u32 = 0;
     loop {
         let Some(client) = get_client(&shared, &fingerprint) else {
-            // revoked
-            let mut guard = RUNNING_CLIENTS.lock().unwrap();
-            if let Some(set) = guard.as_mut() {
-                set.remove(&fingerprint);
-            }
+            // revoked; the guard unregisters this loop
             return;
         };
         let (relay_url, _) = relay_config(&shared);
@@ -1119,7 +1403,7 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
                 set_relay_status(&shared, true, "");
                 for (cursor, env) in messages {
                     {
-                        let mut st = shared.inner.lock().unwrap();
+                        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(c) = st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
                             c.cursor = cursor;
                             c.last_seen = now_ms();
@@ -1150,7 +1434,8 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
                         }
                     }
                 }
-                shared.save();
+                // Cursor/last-seen only: debounced config save.
+                shared.mark_config_dirty();
             }
             Err(e) => {
                 let wait = note_relay_error(&shared, &e, &mut transient_failures);
@@ -1171,7 +1456,7 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
                 set_relay_status(&shared, true, "");
                 for (cursor, env) in messages {
                     {
-                        let mut st = shared.inner.lock().unwrap();
+                        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(c) = st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
                             if let Some(s) = c.session.as_mut() {
                                 s.cursor = cursor;
@@ -1206,7 +1491,8 @@ fn client_loop(shared: Arc<Shared>, fingerprint: String) {
                         }
                     }
                 }
-                shared.save();
+                // Cursor/last-seen only: debounced config save.
+                shared.mark_config_dirty();
             }
             Err(e) => {
                 let wait = note_relay_error(&shared, &e, &mut transient_failures);
@@ -1226,7 +1512,7 @@ fn process_message(
     transport: Transport,
 ) {
     let accepted = {
-        let mut st = shared.inner.lock().unwrap();
+        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
             // Strictly increasing, with a sane jump cap so a single
             // message cannot poison seq_in forever.
@@ -1244,15 +1530,32 @@ fn process_message(
         shared.audit("relay", "replay-rejected", &format!("seq={}", seq));
         return;
     }
-    shared.save();
+    // seq_in is a replay-protection high-water mark: persist it
+    // synchronously (lightweight seq-state.json), not via the
+    // debounced full config save.
+    shared.persist_seq_state();
     if command.get("type").and_then(|v| v.as_str()) == Some("hello") {
-        handle_hello(shared, fingerprint, &command, transport);
+        let shared_clone = shared.clone();
+        let fp_clone = fingerprint.to_string();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle_hello(&shared_clone, &fp_clone, &command, transport)
+        }))
+        .is_err()
+        {
+            shared.audit("session", "panic", "hello handler panicked");
+        }
         return;
     }
     let shared_clone = shared.clone();
     let fp_clone = fingerprint.to_string();
     std::thread::spawn(move || {
-        handle_command(&shared_clone, &fp_clone, seq, &command, transport);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle_command(&shared_clone, &fp_clone, seq, &command, transport)
+        }))
+        .is_err()
+        {
+            shared_clone.audit("relay", "panic", "command dispatch panicked");
+        }
     });
 }
 
@@ -1331,7 +1634,7 @@ fn handle_hello(shared: &Arc<Shared>, fingerprint: &str, hello: &Value, transpor
     let Some(client) = get_client(shared, fingerprint) else {
         return;
     };
-    let device_priv = shared.inner.lock().unwrap().device_priv;
+    let device_priv = shared.inner.lock().unwrap_or_else(|e| e.into_inner()).device_priv;
     let mut agent_eph_priv = [0u8; 32];
     random_bytes(&mut agent_eph_priv);
     let agent_nonce = random_vec(16);
@@ -1348,7 +1651,7 @@ fn handle_hello(shared: &Arc<Shared>, fingerprint: &str, hello: &Value, transpor
     };
     let agent_eph_pub = x25519_public(&agent_eph_priv);
     {
-        let mut st = shared.inner.lock().unwrap();
+        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = st.clients.iter_mut().find(|c| c.fingerprint == fingerprint) {
             c.session = Some(session);
             c.proto_version = 2;
@@ -1396,6 +1699,46 @@ fn handle_command(
     let now = now_ms();
     // ts/exp are mandatory and bounded; inner seq must match the envelope
     // seq that anti-replay already consumed.
+    // Idempotency: a duplicate request id returns the cached response
+    // (fresh response seq, duplicate/cached flags) without
+    // re-executing. Checked after seq/id shape validation, before
+    // expiry, so a retry of the original command still dedupes.
+    if inner_seq == envelope_seq
+        && id.len() >= 8
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        match cache_lookup(fingerprint, &id, now) {
+            CacheLookup::Hit(mut cached) => {
+                cached.set("duplicate", Value::from(true));
+                cached.set("cached", Value::from(true));
+                shared.audit(&method, "duplicate-cached", &id);
+                send_payload(shared, fingerprint, transport, cached);
+                return;
+            }
+            CacheLookup::InFlight => {
+                let response = Value::obj(vec![
+                    ("type", Value::from("response")),
+                    ("id", Value::from(id.clone())),
+                    ("ok", Value::from(false)),
+                    (
+                        "error",
+                        Value::obj(vec![
+                            ("code", Value::from("duplicate_in_progress")),
+                            (
+                                "message",
+                                Value::from("همین درخواست هنوز در حال اجراست"),
+                            ),
+                        ]),
+                    ),
+                ]);
+                shared.audit(&method, "duplicate-in-progress", &id);
+                send_payload(shared, fingerprint, transport, response);
+                return;
+            }
+            CacheLookup::Miss => {}
+        }
+    }
     let result = if inner_seq != envelope_seq {
         Err(("bad_seq".to_string(), "شماره ترتیب فرمان با envelope یکی نیست".to_string()))
     } else if id.len() < 8 || id.len() > 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -1407,7 +1750,19 @@ fn handle_command(
     } else if now.abs_diff(ts) > 5 * 60 * 1000 {
         Err(("clock_skew".to_string(), "ساعت دو دستگاه بیش از ۵ دقیقه اختلاف دارد".to_string()))
     } else {
-        let result = commands::execute(shared, fingerprint, &method, &params);
+        // A panicking command must produce an error response, not a
+        // dead thread and a client timeout. (Needs panic=unwind in
+        // the release profile; with panic=abort this is inert.)
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            commands::execute(shared, fingerprint, &method, &params)
+        }))
+        .unwrap_or_else(|_| {
+            shared.audit(&method, "panic", &id);
+            Err((
+                "internal_panic".to_string(),
+                "خطای داخلی در اجرای فرمان".to_string(),
+            ))
+        });
         // A command approved after its expiry must not execute late.
         if result.is_ok() && now_ms() > exp && method != "shell.exec" && method != "project.task" {
             // Long-running shell/task commands legitimately finish after
@@ -1417,16 +1772,25 @@ fn handle_command(
         }
         result
     };
+    let executed = inner_seq == envelope_seq
+        && id.len() >= 8
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_hexdigit())
+        && ts != 0
+        && exp > ts
+        && exp - ts <= 20 * 60 * 1000
+        && now <= exp
+        && now.abs_diff(ts) <= 5 * 60 * 1000;
     let response = match result {
         Ok(value) => Value::obj(vec![
             ("type", Value::from("response")),
-            ("id", Value::from(id)),
+            ("id", Value::from(id.clone())),
             ("ok", Value::from(true)),
             ("result", value),
         ]),
         Err((code, message)) => Value::obj(vec![
             ("type", Value::from("response")),
-            ("id", Value::from(id)),
+            ("id", Value::from(id.clone())),
             ("ok", Value::from(false)),
             (
                 "error",
@@ -1437,6 +1801,13 @@ fn handle_command(
             ),
         ]),
     };
+    if executed {
+        // Cache before posting: even if the POST is lost and queued,
+        // a client retry with the same id dedupes against this.
+        cache_store(fingerprint, &id, response.clone(), now_ms());
+    } else {
+        cache_release_in_flight(fingerprint, &id);
+    }
     send_payload(shared, fingerprint, transport, response);
 }
 
@@ -1446,7 +1817,7 @@ fn handle_command(
 /// keeps polling it for hello_ack) can still read it.
 fn send_payload(shared: &Arc<Shared>, fingerprint: &str, transport: Transport, payload: Value) {
     let allocated = {
-        let mut st = shared.inner.lock().unwrap();
+        let mut st = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.clients
             .iter_mut()
             .find(|c| c.fingerprint == fingerprint)
@@ -1473,22 +1844,26 @@ fn send_payload(shared: &Arc<Shared>, fingerprint: &str, transport: Transport, p
     let Some((seq, key, mailbox, aad, version)) = allocated else {
         return;
     };
-    shared.save();
+    // seq_out must be durable before the envelope can reach the relay:
+    // reusing it after a crash would reuse the AEAD nonce. The
+    // lightweight seq-state write replaces the old full config save.
+    shared.persist_seq_state();
     let mut payload = payload;
     payload.set("seq", Value::from(seq));
+    let label = match (
+        payload.get("type").and_then(|v| v.as_str()),
+        payload.get("id").and_then(|v| v.as_str()),
+    ) {
+        (Some(kind), Some(id)) => format!("{} {}", kind, id),
+        (Some(kind), None) => kind.to_string(),
+        _ => "payload".to_string(),
+    };
     let nonce = nonce_for_seq(seq);
     let ct = aead_encrypt(&key, &nonce, aad, payload.to_string().as_bytes());
     let env = envelope_v("agent", seq, &nonce, &ct, version);
-    for attempt in 0..3 {
-        match relay_post(shared, &mailbox, &env) {
-            Ok(()) => return,
-            Err(e) => {
-                set_relay_status(shared, false, &e.message);
-                if attempt < 2 {
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-            }
-        }
+    if let Err(e) = relay_post(shared, &mailbox, &env) {
+        set_relay_status(shared, false, &e.message);
+        enqueue_response_retry(shared, mailbox, env, label);
     }
 }
 
@@ -1504,6 +1879,32 @@ mod tests {
         assert!(relay_url_allowed("http://relay.example.com").is_err());
         assert!(relay_url_allowed("https://user:pass@relay.example.com").is_err());
         assert!(relay_url_allowed("https://relay.example.com/#frag").is_err());
+    }
+
+    #[test]
+    fn parse_url_keeps_path_for_api_key_relay() {
+        // Dedicated API-key URL: {base}/v1/mailbox/... must keep /k/<id>.
+        let key_id = "a".repeat(32);
+        let mailbox = "b".repeat(64);
+        let url = format!(
+            "https://relay.example.com/k/{}/v1/mailbox/{}/messages?wait=5&after=0",
+            key_id, mailbox
+        );
+        let parsed = parse_url(&url).unwrap();
+        assert!(parsed.https);
+        assert_eq!(parsed.host, "relay.example.com");
+        assert_eq!(parsed.port, 443);
+        assert_eq!(
+            parsed.path,
+            format!("/k/{}/v1/mailbox/{}/messages?wait=5&after=0", key_id, mailbox)
+        );
+        // HTTPS with a path is allowed; plaintext internet still is not,
+        // and loopback HTTP with a path stays available for local tests.
+        assert!(relay_url_allowed(&format!("https://relay.example.com/k/{}", key_id)).is_ok());
+        assert!(relay_url_allowed(&format!("http://127.0.0.1:8787/k/{}", key_id)).is_ok());
+        assert!(relay_url_allowed(&format!("http://relay.example.com/k/{}", key_id)).is_err());
+        // No path still parses as "/".
+        assert_eq!(parse_url("https://relay.example.com").unwrap().path, "/");
     }
 
     #[test]
@@ -1556,4 +1957,54 @@ mod tests {
         assert_ne!(pair_key(b"secret", &PAIR_V1), pair_key(b"secret", &PAIR_V2));
     }
 
+
+    #[test]
+    fn deepnote_host_suffix_check() {
+        assert!(is_deepnote_host("deepnoteproject.com"));
+        assert!(is_deepnote_host("bb15.prod-ue1.deepnoteproject.com"));
+        assert!(is_deepnote_host("x.deepnoteproject.com."));
+        assert!(!is_deepnote_host("evil-deepnoteproject.com"));
+        assert!(!is_deepnote_host("deepnoteproject.com.evil.example"));
+        assert!(!is_deepnote_host("notdeepnoteproject.com"));
+        assert!(!is_deepnote_host("example.com"));
+    }
+
+    #[test]
+    fn response_retry_backoff_schedule() {
+        assert_eq!(response_retry_delay_s(0), 2);
+        assert_eq!(response_retry_delay_s(1), 5);
+        assert_eq!(response_retry_delay_s(3), 20);
+        assert_eq!(response_retry_delay_s(99), 60);
+    }
+
+    #[test]
+    fn idempotency_cache_hit_inflight_and_expiry() {
+        let fp = "cache-test-fp";
+        let id = "0123456789abcdef";
+        let now = 1_000_000u64;
+        assert!(matches!(cache_lookup(fp, id, now), CacheLookup::Miss));
+        // Second lookup while executing: in-flight, not a re-execute.
+        assert!(matches!(cache_lookup(fp, id, now), CacheLookup::InFlight));
+        let response = Value::obj(vec![
+            ("type", Value::from("response")),
+            ("id", Value::from(id)),
+            ("ok", Value::from(true)),
+        ]);
+        cache_store(fp, id, response, now);
+        match cache_lookup(fp, id, now + 1000) {
+            CacheLookup::Hit(hit) => {
+                assert_eq!(hit.get("id").and_then(|v| v.as_str()), Some(id));
+            }
+            _ => panic!("expected cache hit"),
+        }
+        // A different client with the same id is a different request.
+        assert!(matches!(cache_lookup("other-fp", id, now), CacheLookup::Miss));
+        cache_release_in_flight("other-fp", id);
+        // After the TTL the entry is gone and the id may execute again.
+        assert!(matches!(
+            cache_lookup(fp, id, now + RESPONSE_CACHE_TTL_MS + 1),
+            CacheLookup::Miss
+        ));
+        cache_release_in_flight(fp, id);
+    }
 }

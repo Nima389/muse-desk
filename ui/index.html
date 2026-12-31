@@ -17,8 +17,11 @@
     --orange:#e07a2e; --orange-bg:rgba(224,122,46,.15);
     --blue:#7d9fc4; --blue-bg:rgba(125,159,196,.14);
     --gray-bg:rgba(196,184,163,.12);
-    --radius:14px;
-    --shadow:0 10px 30px rgba(0,0,0,.4);
+    --radius:14px;          /* cards */
+    --radius-btn:11px;      /* buttons & inputs (10-12px) */
+    --radius-pill:999px;    /* pills/chips/badges */
+    --shadow:0 6px 20px rgba(0,0,0,.28),0 2px 6px rgba(0,0,0,.18);
+    --transition:.18s ease;
   }
   *{box-sizing:border-box}
   html{color-scheme:dark}
@@ -31,7 +34,8 @@
   .wrap{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
   h1,h2,h3{margin:0;font-weight:700}
   button,input,select,textarea{font:inherit;color:inherit}
-  button{cursor:pointer}
+  button{cursor:pointer;transition:background-color var(--transition),border-color var(--transition),color var(--transition),filter var(--transition),box-shadow var(--transition)}
+  input,select,textarea{transition:border-color var(--transition),box-shadow var(--transition)}
   button:disabled{cursor:not-allowed;opacity:.55}
   :focus-visible{outline:2px solid var(--accent-bright);outline-offset:2px}
   .mono{font-family:ui-monospace,"Cascadia Mono",Consolas,"Courier New",monospace}
@@ -47,12 +51,12 @@
   .pill{
     display:inline-flex;align-items:center;gap:7px;
     background:var(--card);border:1px solid var(--border);
-    border-radius:999px;padding:4px 12px;font-size:13px;color:var(--muted);
+    border-radius:var(--radius-pill);padding:4px 12px;font-size:13px;color:var(--muted);
   }
   .dot{width:9px;height:9px;border-radius:50%;background:var(--faint);flex:0 0 auto}
   .dot.on{background:var(--green);box-shadow:0 0 8px rgba(63,174,106,.8)}
   .dot.off{background:var(--red);box-shadow:0 0 8px rgba(224,72,62,.7)}
-  .lang-switch{display:inline-flex;border:1px solid var(--border);border-radius:999px;overflow:hidden;background:var(--card)}
+  .lang-switch{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-pill);overflow:hidden;background:var(--card)}
   .lang-switch button{border:none;background:transparent;color:var(--muted);padding:4px 14px;font-size:13px;font-weight:700}
   .lang-switch button.active{background:var(--accent);color:#fff7ec}
 
@@ -67,11 +71,11 @@
 
   /* ---------- status banner ---------- */
   .status{
-    border-radius:18px;border:1px solid var(--border);
+    border-radius:calc(var(--radius) + 4px);border:1px solid var(--border);
     padding:22px;box-shadow:var(--shadow);margin-bottom:16px;
     display:flex;align-items:center;gap:20px;flex-wrap:wrap;
     background:linear-gradient(160deg,var(--card2),var(--card));
-    transition:border-color .3s,background .3s;
+    transition:border-color var(--transition),background var(--transition);
   }
   .status .icon{
     width:58px;height:58px;border-radius:50%;flex:0 0 auto;
@@ -88,7 +92,7 @@
   .status.paused .icon{background:var(--red-bg);color:var(--red);border-color:rgba(224,72,62,.55)}
   .status.paused h2{color:#ff9a94}
   .btn-emergency{
-    flex:0 0 auto;border:none;border-radius:14px;
+    flex:0 0 auto;border:none;border-radius:12px;
     background:linear-gradient(180deg,#e8544a,var(--red-dark));
     color:#fff;font-size:18px;font-weight:800;
     padding:16px 30px;box-shadow:0 8px 22px rgba(224,72,62,.35);
@@ -100,13 +104,13 @@
   .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;border-bottom:1px solid var(--border-soft);padding-bottom:0}
   .tabs button{
     border:1px solid transparent;border-bottom:none;background:transparent;color:var(--muted);
-    border-radius:11px 11px 0 0;padding:10px 18px;font-weight:700;font-size:15px;
+    border-radius:var(--radius-btn) var(--radius-btn) 0 0;padding:10px 18px;font-weight:700;font-size:15px;
     display:inline-flex;align-items:center;gap:8px;position:relative;top:1px;
   }
   .tabs button:hover{color:var(--text)}
   .tabs button.active{background:var(--card);border-color:var(--border-soft);color:var(--text);box-shadow:inset 0 3px 0 var(--accent)}
   .tab-badge{
-    font-size:12px;font-weight:800;border-radius:999px;padding:0 9px;line-height:1.7;
+    font-size:12px;font-weight:800;border-radius:var(--radius-pill);padding:0 9px;line-height:1.7;
     background:var(--amber);color:#231600;
   }
   .tab-panel{display:none}
@@ -123,7 +127,7 @@
   .card.span2{grid-column:1/-1}
   .card > h3{font-size:16.5px;display:flex;align-items:center;gap:9px;margin-bottom:6px;flex-wrap:wrap}
   .card > h3 .badge{
-    font-size:12px;font-weight:700;border-radius:999px;padding:1px 10px;
+    font-size:12px;font-weight:700;border-radius:var(--radius-pill);padding:1px 10px;
     background:var(--gray-bg);color:var(--muted);
   }
   .card .desc{color:var(--muted);font-size:13.5px;margin:0 0 14px}
@@ -151,13 +155,13 @@
   .pending-item .meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0 12px}
   .chip{
     display:inline-flex;align-items:center;gap:6px;font-size:12.5px;
-    border:1px solid var(--border);border-radius:999px;padding:2px 11px;color:var(--muted);
+    border:1px solid var(--border);border-radius:var(--radius-pill);padding:2px 11px;color:var(--muted);
     background:rgba(0,0,0,.2);
   }
   .chip.countdown{color:#ffd9a0;border-color:rgba(224,168,50,.5);font-weight:700}
   .chip.countdown.urgent{color:#ff9a94;border-color:rgba(224,72,62,.6)}
   .pending-actions{display:flex;gap:10px;flex-wrap:wrap}
-  .pending-actions button{flex:1 1 130px;padding:12px;font-size:16px;font-weight:800;border-radius:11px;border:none}
+  .pending-actions button{flex:1 1 130px;padding:12px;font-size:16px;font-weight:800;border-radius:var(--radius-btn);border:none}
   .btn-approve{background:linear-gradient(180deg,#45bb74,#2b8f52);color:#fff}
   .btn-deny{background:transparent;color:#ff9a94;border:1.5px solid rgba(224,72,62,.65) !important}
   .btn-correct{background:transparent;color:#ffd9a0;border:1.5px solid rgba(224,168,50,.65) !important}
@@ -166,16 +170,16 @@
   .calm .tick{color:var(--green);font-size:17px}
 
   /* risk */
-  .risk{border:1px solid var(--border-soft);border-radius:11px;padding:11px 14px;margin:10px 0;background:rgba(0,0,0,.18)}
+  .risk{border:1px solid var(--border-soft);border-radius:12px;padding:11px 14px;margin:10px 0;background:rgba(0,0,0,.18)}
   .risk-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-weight:800}
   .risk-score{font-size:20px;line-height:1.2}
-  .risk-bar{flex:1 1 140px;height:10px;border-radius:999px;background:rgba(0,0,0,.35);overflow:hidden}
-  .risk-bar > div{height:100%;border-radius:999px;transition:width .4s}
+  .risk-bar{flex:1 1 140px;height:10px;border-radius:var(--radius-pill);background:rgba(0,0,0,.35);overflow:hidden}
+  .risk-bar > div{height:100%;border-radius:var(--radius-pill);transition:width .25s ease}
   .risk-band-green{color:#8fe0b2}.risk-band-green .risk-bar > div{background:var(--green)}
   .risk-band-amber{color:#ffd9a0}.risk-band-amber .risk-bar > div{background:var(--amber)}
   .risk-band-orange{color:#ffb27d}.risk-band-orange .risk-bar > div{background:var(--orange)}
   .risk-band-red{color:#ff9a94}.risk-band-red .risk-bar > div{background:var(--red)}
-  .risk-level{font-size:12.5px;border:1px solid currentColor;border-radius:999px;padding:1px 11px}
+  .risk-level{font-size:12.5px;border:1px solid currentColor;border-radius:var(--radius-pill);padding:1px 11px}
   .risk-reasons{margin:8px 0 0;padding-inline-start:20px;color:var(--muted);font-size:13.5px}
   .explanation{
     margin-top:10px;border-inline-start:3px solid var(--accent);
@@ -193,17 +197,17 @@
   /* ---------- generic controls ---------- */
   .btn{
     border:1px solid var(--border);background:var(--card2);color:var(--text);
-    border-radius:10px;padding:9px 18px;font-weight:700;
+    border-radius:var(--radius-btn);padding:9px 18px;font-weight:700;
   }
   .btn:hover:not(:disabled){border-color:#554a3a;background:#322b22}
   .btn.primary{background:linear-gradient(180deg,var(--accent-bright),var(--accent));border-color:transparent;color:#fff7ec}
   .btn.primary:hover:not(:disabled){filter:brightness(1.1);background:linear-gradient(180deg,var(--accent-bright),var(--accent))}
   .btn.danger{background:transparent;color:#ff9a94;border-color:rgba(224,72,62,.55)}
   .btn.danger:hover:not(:disabled){background:var(--red-bg);border-color:var(--red)}
-  .btn.small-btn{padding:5px 13px;font-size:13.5px;border-radius:8px}
+  .btn.small-btn{padding:5px 13px;font-size:13.5px;border-radius:10px}
   .btn-row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
   input[type="text"],input[type="password"],input[type="number"],select,textarea{
-    background:#171410;border:1px solid var(--border);border-radius:10px;
+    background:#171410;border:1px solid var(--border);border-radius:var(--radius-btn);
     padding:10px 13px;min-width:0;
   }
   input::placeholder,textarea::placeholder{color:var(--faint)}
@@ -215,14 +219,14 @@
   .empty{color:var(--faint);font-size:14px;padding:8px 0}
   .warn-badge{
     display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;
-    border-radius:999px;padding:2px 12px;
+    border-radius:var(--radius-pill);padding:2px 12px;
     background:var(--amber-bg);color:#ffd9a0;border:1px solid rgba(224,168,50,.55);
   }
 
   /* ---------- pairing ---------- */
   .pair-code-box{
     text-align:center;background:#171410;border:1.5px dashed rgba(224,122,63,.55);
-    border-radius:14px;padding:18px 12px 14px;margin-bottom:13px;
+    border-radius:var(--radius);padding:18px 12px 14px;margin-bottom:13px;
   }
   .pair-code{
     font-size:clamp(30px,7vw,44px);font-weight:800;letter-spacing:6px;
@@ -232,7 +236,7 @@
 
   /* ---------- trust ---------- */
   .trust-status{
-    border-radius:11px;padding:11px 14px;margin-bottom:13px;font-weight:700;
+    border-radius:12px;padding:11px 14px;margin-bottom:13px;font-weight:700;
     background:var(--gray-bg);color:var(--muted);border:1px solid var(--border-soft);
   }
   .trust-status.on{background:var(--green-bg);color:#8fe0b2;border-color:rgba(63,174,106,.45)}
@@ -245,7 +249,7 @@
   }
   .modal-backdrop.show{display:flex}
   .modal{
-    background:var(--card);border:1px solid var(--border);border-radius:18px;
+    background:var(--card);border:1px solid var(--border);border-radius:calc(var(--radius) + 4px);
     box-shadow:var(--shadow);max-width:520px;width:100%;padding:24px;
     max-height:calc(100vh - 32px);overflow:auto;
   }
@@ -254,20 +258,27 @@
   .preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:9px;margin-bottom:16px}
   .preset-grid button{
     border:1.5px solid var(--border);background:var(--card2);color:var(--text);
-    border-radius:11px;padding:12px 6px;font-weight:800;
+    border-radius:12px;padding:12px 6px;font-weight:800;
   }
   .preset-grid button.selected{border-color:var(--accent-bright);background:var(--accent-bg);color:#ffd9b8}
   .custom-row{display:flex;gap:9px;flex-wrap:wrap;align-items:flex-end;margin-bottom:18px}
   .custom-row .field{margin-bottom:0}
   .custom-row input{width:120px}
+  .long-warn{
+    border-radius:12px;padding:11px 14px;margin:0 0 16px;font-weight:700;
+    font-size:13.5px;line-height:1.7;
+    background:var(--amber-bg);color:#ffd9a0;border:1px solid rgba(224,168,50,.55);
+  }
 
   /* ---------- lists (clients / roots / projects) ---------- */
   .list{display:flex;flex-direction:column;gap:10px}
   .row-item{
     display:flex;align-items:center;gap:12px;flex-wrap:wrap;
     background:var(--card2);border:1px solid var(--border-soft);
-    border-radius:11px;padding:11px 14px;
+    border-radius:12px;padding:11px 14px;
+    transition:border-color var(--transition),background-color var(--transition);
   }
+  .row-item:hover{border-color:var(--border);background:#2e2820}
   .row-item .grow{flex:1 1 200px;min-width:0}
   .row-item .name{font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .row-item .path{color:var(--muted);font-size:13.5px;word-break:break-all}
@@ -279,7 +290,7 @@
     border-radius:10px;padding:9px 12px;font-size:13px;color:var(--muted);
   }
   .tier-legend b{color:var(--text)}
-  .tier-badge{font-size:12px;font-weight:800;border-radius:999px;padding:2px 11px}
+  .tier-badge{font-size:12px;font-weight:800;border-radius:var(--radius-pill);padding:2px 11px}
   .tier-observe{background:var(--blue-bg);color:#b8d2ee}
   .tier-act{background:var(--amber-bg);color:#ffd9a0}
   .tier-trusted{background:var(--green-bg);color:#8fe0b2}
@@ -292,7 +303,7 @@
   }
   .guide{
     border:1px solid var(--border-soft);background:rgba(0,0,0,.18);
-    border-radius:11px;padding:11px 14px;color:var(--muted);font-size:13.5px;margin-bottom:14px;
+    border-radius:12px;padding:11px 14px;color:var(--muted);font-size:13.5px;margin-bottom:14px;
   }
   .update-result{margin-top:12px;font-weight:700}
   .update-result.ok{color:#8fe0b2}
@@ -300,7 +311,7 @@
   .update-result.avail{color:#ffd9a0}
 
   /* ---------- audit table ---------- */
-  .table-wrap{overflow-x:auto;border:1px solid var(--border-soft);border-radius:11px}
+  .table-wrap{overflow-x:auto;border:1px solid var(--border-soft);border-radius:12px}
   table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
   th,td{padding:9px 12px;text-align:start;vertical-align:top;border-bottom:1px solid var(--border-soft)}
   th{background:rgba(0,0,0,.25);color:var(--muted);font-weight:700;white-space:nowrap}
@@ -308,7 +319,7 @@
   tbody tr:hover{background:rgba(255,255,255,.02)}
   td.time{white-space:nowrap;color:var(--muted)}
   td.detail{color:var(--muted);word-break:break-word}
-  .decision{font-size:12px;font-weight:800;border-radius:999px;padding:2px 10px;white-space:nowrap}
+  .decision{font-size:12px;font-weight:800;border-radius:var(--radius-pill);padding:2px 10px;white-space:nowrap}
   .decision.ok{background:var(--green-bg);color:#8fe0b2}
   .decision.no{background:var(--red-bg);color:#ff9a94}
   .decision.wait{background:var(--amber-bg);color:#ffd9a0}
@@ -457,6 +468,10 @@
     <section class="card" id="auditCard">
       <h3>📜 <span data-i18n="auditTitle">گزارش فعالیت</span></h3>
       <p class="desc" data-i18n="auditDesc">آخرین فرمان‌ها و تصمیم‌ها؛ جدیدترین‌ها بالا هستند.</p>
+      <div class="btn-row" style="margin-bottom:12px">
+        <button class="btn" type="button" id="auditVerifyBtn" data-i18n="auditVerify">بررسی زنجیره گزارش</button>
+      </div>
+      <div class="update-result" id="auditVerifyResult" aria-live="polite" style="margin:0 0 12px"></div>
       <div class="table-wrap">
         <table>
           <thead><tr>
@@ -516,13 +531,13 @@
         <form id="relayForm">
           <div class="field">
             <label for="relayUrlInput" data-i18n="relayUrl">آدرس relay</label>
-            <input type="text" id="relayUrlInput" class="ltr mono" placeholder="wss://relay.example.com" autocomplete="off" spellcheck="false">
+            <input type="text" id="relayUrlInput" class="ltr mono" placeholder="https://relay.example.com/k/&lt;...&gt;" autocomplete="off" spellcheck="false">
           </div>
           <div class="field">
-            <label for="relayTokenInput" data-i18n="relayToken">توکن relay</label>
+            <label for="relayTokenInput" data-i18n="relayToken">کلید API (یا توکن قدیمی)</label>
             <input type="password" id="relayTokenInput" class="ltr mono" autocomplete="off" data-i18n-ph="relayTokenPlaceholder">
           </div>
-          <p class="small muted" data-i18n="tokenNote">توکن را در سایت ساخت توکن بسازید و اینجا بچسبانید؛ توکن داخل برنامه ذخیره نشده است. خالی گذاشتن فیلد توکن یعنی توکن فعلی حفظ شود.</p>
+          <p class="small muted" data-i18n="tokenNote">کلید API را در سایت relay بسازید و اینجا بچسبانید؛ کلید (یا توکن قدیمی) در پیکربندی agent روی همین دستگاه ذخیره می‌شود و روی ویندوز با DPAPI (متصل به حساب کاربری ویندوز شما) محافظت می‌شود. خالی گذاشتن فیلد یعنی کلید فعلی حفظ شود.</p>
           <button class="btn primary" type="submit" data-i18n="relaySave">ذخیره و اتصال</button>
         </form>
       </section>
@@ -562,6 +577,8 @@
         </select>
       </div>
     </div>
+    <p class="small muted" data-i18n="trustMaxNote">حداکثر مدت اعتماد موقت ۲۴ ساعت است.</p>
+    <p class="long-warn" id="trustLongWarn" hidden data-i18n="trustLongWarning">⚠ هشدار: اعتماد بیش از ۸ ساعت یعنی دستگاه‌های «مورد اعتماد» برای مدت طولانی — حتی وقتی پای کامپیوتر نیستید — بدون تأیید شما اقدام می‌کنند. فقط اگر واقعاً لازم است فعالش کنید و هر وقت کارتان تمام شد لغوش کنید.</p>
     <div class="btn-row">
       <button class="btn primary" type="button" id="trustConfirmBtn" data-i18n="trustConfirm">فعال کن</button>
       <button class="btn" type="button" id="trustModalCancelBtn" data-i18n="cancel">انصراف</button>
@@ -666,7 +683,7 @@ const STRINGS = {
     copyFailedToast: "کپی خودکار نشد؛ کد را دستی انتخاب و کپی کنید.",
 
     trustTitle: "اعتماد موقت",
-    trustDesc: "در مدت اعتماد موقت، دستگاه‌های سطح «مورد اعتماد» بدون تأیید تکی برای هر اقدام کار می‌کنند. هر وقت خواستید لغوش کنید.",
+    trustDesc: "در مدت اعتماد موقت (حداکثر ۲۴ ساعت)، دستگاه‌های سطح «مورد اعتماد» بدون تأیید تکی برای هر اقدام کار می‌کنند. هر وقت خواستید لغوش کنید.",
     trustButton: "اعتماد",
     trustActive: "اعتماد موقت فعال است — {remaining} باقی مانده (تا {until})",
     trustInactive: "اعتماد موقت فعال نیست.",
@@ -683,6 +700,9 @@ const STRINGS = {
     trustUnitLabel: "واحد",
     trustConfirm: "فعال کن",
     trustInvalid: "یک مدت معتبر انتخاب یا وارد کنید.",
+    trustMaxNote: "حداکثر مدت اعتماد موقت ۲۴ ساعت است.",
+    trustTooLong: "مدت اعتماد موقت نمی‌تواند بیش از ۲۴ ساعت باشد.",
+    trustLongWarning: "⚠ هشدار: اعتماد بیش از ۸ ساعت یعنی دستگاه‌های «مورد اعتماد» برای مدت طولانی — حتی وقتی پای کامپیوتر نیستید — بدون تأیید شما اقدام می‌کنند. فقط اگر واقعاً لازم است فعالش کنید و هر وقت کارتان تمام شد لغوش کنید.",
     trustedNoTimer: "بدون تایمر اعتماد، تأیید لازم است",
 
     clientsTitle: "دستگاه‌های جفت‌شده",
@@ -731,6 +751,11 @@ const STRINGS = {
     auditDecision: "تصمیم",
     auditDetail: "جزئیات",
     auditNone: "هنوز فعالیتی ثبت نشده است.",
+    auditVerify: "بررسی زنجیره گزارش",
+    auditVerifying: "در حال بررسی زنجیره گزارش…",
+    auditVerifyOk: "✓ زنجیره گزارش سالم است؛ {n} رکورد بررسی شد.",
+    auditVerifyRotatedNote: " (بخش قدیمی‌تر گزارش چرخیده و حذف شده است؛ زنجیره باقی‌مانده بررسی شد.)",
+    auditVerifyBroken: "✕ زنجیره گزارش در {file}، خط {line} شکسته است؛ ممکن است گزارش دست‌کاری شده باشد.",
 
     languageTitle: "زبان پنل",
     languageDesc: "زبان رابط کاربری این پنل؛ روی همین دستگاه ذخیره می‌شود.",
@@ -743,20 +768,20 @@ const STRINGS = {
     fallbackSavedToast: "سطح بازگشت ذخیره شد.",
 
     relayTitle: "اتصال relay",
-    relayDesc: "آدرس سرور relay که agent از طریق آن با Muse در ارتباط است.",
+    relayDesc: "آدرس سرور relay که agent از طریق آن با Muse در ارتباط است؛ برای کلید API، URL اختصاصی همان کلید را وارد کنید.",
     relayConnectedText: "متصل است",
     relayDisconnectedText: "متصل نیست",
     relayPreset: "نوع relay",
     presetCustom: "سفارشی (سرور خودم)",
     presetDeepnote: "relay عمومی Deepnote",
     presetCloudflare: "relay عمومی Cloudflare",
-    presetCustomGuide: "relay روی سرور خودتان اجرا می‌شود؛ آدرس و توکن آن را پایین وارد کنید.",
+    presetCustomGuide: "relay روی سرور خودتان اجرا می‌شود؛ آدرس و کلید API (یا توکن قدیمی) آن را پایین وارد کنید.",
     presetDeepnoteGuide: "relay عمومی روی Deepnote اجرا می‌شود و نیازی به سرور شخصی ندارید: اول در سایت ساخت توکن، یک توکن بسازید، بعد آدرس relay و همان توکن را پایین بچسبانید و ذخیره کنید.",
-    presetCloudflareGuide: "relay عمومی روی Cloudflare Workers اجرا می‌شود و همیشه روشن است: اول در سایت ساخت توکن، یک توکن بسازید، بعد آدرس relay و همان توکن را پایین بچسبانید و ذخیره کنید.",
+    presetCloudflareGuide: "relay عمومی روی Cloudflare Workers اجرا می‌شود و همیشه روشن است: در سایت relay ثبت‌نام کنید یا وارد شوید، یک کلید API بسازید، بعد URL اختصاصی کلید (https://…/k/<key-id>) و خود کلید را که فقط یک‌بار نمایش داده می‌شود پایین بچسبانید و ذخیره کنید. توکن‌های قدیمی relay هم همچنان کار می‌کنند.",
     relayUrl: "آدرس relay",
-    relayToken: "توکن relay",
-    relayTokenPlaceholder: "توکن (می‌تواند خالی باشد)",
-    tokenNote: "توکن را در سایت ساخت توکن بسازید و اینجا بچسبانید؛ هیچ توکنی داخل برنامه ذخیره نشده است. خالی گذاشتن فیلد توکن یعنی توکن فعلی حفظ شود.",
+    relayToken: "کلید API (یا توکن قدیمی)",
+    relayTokenPlaceholder: "کلید API (می‌تواند خالی باشد)",
+    tokenNote: "کلید API را در سایت relay بسازید و اینجا بچسبانید؛ کلید (یا توکن قدیمی) در پیکربندی agent روی همین دستگاه ذخیره می‌شود و روی ویندوز با DPAPI (متصل به حساب کاربری ویندوز شما) محافظت می‌شود. خالی گذاشتن فیلد یعنی کلید فعلی حفظ شود.",
     relaySave: "ذخیره و اتصال",
     relaySavedToast: "تنظیمات relay ذخیره شد.",
 
@@ -860,7 +885,7 @@ const STRINGS = {
     copyFailedToast: "Automatic copy failed; select and copy the code manually.",
 
     trustTitle: "Temporary trust",
-    trustDesc: "During temporary trust, “Trusted” devices work without per-action approval. Cancel it whenever you like.",
+    trustDesc: "During temporary trust (24 hours maximum), “Trusted” devices work without per-action approval. Cancel it whenever you like.",
     trustButton: "Trust",
     trustActive: "Temporary trust is active — {remaining} remaining (until {until})",
     trustInactive: "Temporary trust is not active.",
@@ -877,6 +902,9 @@ const STRINGS = {
     trustUnitLabel: "Unit",
     trustConfirm: "Enable",
     trustInvalid: "Choose or enter a valid duration.",
+    trustMaxNote: "Temporary trust can last at most 24 hours.",
+    trustTooLong: "Temporary trust cannot last more than 24 hours.",
+    trustLongWarning: "⚠ Warning: trust longer than 8 hours means “Trusted” devices act without your approval for a long stretch — including while you are away from this PC. Enable it only if you really need it, and cancel it as soon as you are done.",
     trustedNoTimer: "Trusted without timer still needs approval",
 
     clientsTitle: "Paired devices",
@@ -925,6 +953,11 @@ const STRINGS = {
     auditDecision: "Decision",
     auditDetail: "Details",
     auditNone: "No activity recorded yet.",
+    auditVerify: "Verify audit chain",
+    auditVerifying: "Verifying the audit chain…",
+    auditVerifyOk: "✓ Audit chain is intact; {n} record(s) checked.",
+    auditVerifyRotatedNote: " (The oldest log segment has rotated away; the surviving chain was verified.)",
+    auditVerifyBroken: "✕ Audit chain is broken at {file}, line {line}; the log may have been tampered with.",
 
     languageTitle: "Panel language",
     languageDesc: "The language of this panel; stored on this device.",
@@ -937,20 +970,20 @@ const STRINGS = {
     fallbackSavedToast: "Fallback level saved.",
 
     relayTitle: "Relay connection",
-    relayDesc: "Address of the relay server the agent uses to talk to Muse.",
+    relayDesc: "Address of the relay server the agent uses to talk to Muse; for an API key, enter that key's dedicated URL.",
     relayConnectedText: "Connected",
     relayDisconnectedText: "Not connected",
     relayPreset: "Relay type",
     presetCustom: "Custom (my own server)",
     presetDeepnote: "Deepnote public relay",
     presetCloudflare: "Cloudflare public relay",
-    presetCustomGuide: "The relay runs on your own server; enter its address and token below.",
+    presetCustomGuide: "The relay runs on your own server; enter its address and API key (or legacy token) below.",
     presetDeepnoteGuide: "The public relay runs on Deepnote, so you don't need your own server: first create a token on the token-creation site, then paste the relay address and that token below and save.",
-    presetCloudflareGuide: "The public relay runs on Cloudflare Workers and is always on: first create a token on the token-creation site, then paste the relay address and that token below and save.",
+    presetCloudflareGuide: "The public relay runs on Cloudflare Workers and is always on: register or sign in on the relay site, create an API key, then paste the key's dedicated URL (https://…/k/<key-id>) and the key itself — shown only once — below and save. Legacy relay tokens still work too.",
     relayUrl: "Relay address",
-    relayToken: "Relay token",
-    relayTokenPlaceholder: "Token (may be left empty)",
-    tokenNote: "Create the token on the token-creation site and paste it here; no token is stored inside the app. Leaving the token field empty keeps the current token.",
+    relayToken: "API key (or legacy token)",
+    relayTokenPlaceholder: "API key (may be left empty)",
+    tokenNote: "Create the API key on the relay site and paste it here; the key (or legacy token) is stored in the agent's config on this device, DPAPI-protected on Windows (tied to your Windows user account). Leaving the field empty keeps the current key.",
     relaySave: "Save and connect",
     relaySavedToast: "Relay settings saved.",
 
@@ -1501,15 +1534,34 @@ function renderTrust(clients) {
 }
 
 /* trust modal */
+/* Hard cap mirrors MAX_TRUST_MINUTES in src/ui.rs (the agent enforces
+   it too); durations over 8 hours get a stronger warning. */
+const TRUST_MAX_MINUTES = 1440;
+const TRUST_LONG_WARNING_MINUTES = 480;
 const TRUST_PRESETS = [15, 30, 60, 180, 480];
 let trustSelectedMinutes = 60;
 let trustModalClientName = null;
+function trustModalMinutes() {
+  const custom = $("trustCustomAmount").value.trim();
+  if (custom !== "") {
+    const amount = Number(custom);
+    if (!isFinite(amount)) return 0;
+    return $("trustCustomUnit").value === "hours"
+      ? Math.round(amount * 60) : Math.round(amount);
+  }
+  return trustSelectedMinutes;
+}
+function updateTrustLongWarning() {
+  $("trustLongWarn").hidden = !(trustModalMinutes() > TRUST_LONG_WARNING_MINUTES);
+  $("trustCustomAmount").max = $("trustCustomUnit").value === "hours" ? "24" : "1440";
+}
 function renderTrustPresets() {
   $("trustPresets").innerHTML = TRUST_PRESETS.map(m =>
     '<button type="button" data-trust-preset="' + m + '"'
     + (m === trustSelectedMinutes ? ' class="selected"' : "") + ">"
     + esc(fmtDurationMinutes(m)) + "</button>"
   ).join("");
+  updateTrustLongWarning();
 }
 function openTrustModal(clientName) {
   trustModalClientName = clientName || null;
@@ -1537,9 +1589,10 @@ $("trustPresets").addEventListener("click", ev => {
 $("trustCustomAmount").addEventListener("input", function () {
   if (this.value.trim() !== "") {
     trustSelectedMinutes = 0;
-    renderTrustPresets();
   }
+  renderTrustPresets();
 });
+$("trustCustomUnit").addEventListener("change", updateTrustLongWarning);
 $("trustModalCancelBtn").addEventListener("click", closeTrustModal);
 $("trustModalBackdrop").addEventListener("click", function (ev) {
   if (ev.target === this) closeTrustModal();
@@ -1548,15 +1601,13 @@ document.addEventListener("keydown", ev => {
   if (ev.key === "Escape" && $("trustModalBackdrop").classList.contains("show")) closeTrustModal();
 });
 $("trustConfirmBtn").addEventListener("click", function () {
-  let minutes = trustSelectedMinutes;
-  const custom = $("trustCustomAmount").value.trim();
-  if (custom !== "") {
-    const amount = Number(custom);
-    const unit = $("trustCustomUnit").value;
-    minutes = unit === "hours" ? Math.round(amount * 60) : Math.round(amount);
-  }
+  const minutes = trustModalMinutes();
   if (!minutes || !isFinite(minutes) || minutes <= 0) {
     toast(t("trustInvalid"), "error");
+    return;
+  }
+  if (minutes > TRUST_MAX_MINUTES) {
+    toast(t("trustTooLong"), "error");
     return;
   }
   this.disabled = true;
@@ -1861,7 +1912,12 @@ document.addEventListener("click", ev => {
     openTrustModal(null);
   } else if (action === "trust-extend") {
     const extra = parseInt(btn.getAttribute("data-extra"), 10) || 0;
-    const total = Math.ceil(trustRemainingS() / 60) + extra;
+    const remainingMin = Math.ceil(trustRemainingS() / 60);
+    if (remainingMin >= TRUST_MAX_MINUTES) {
+      toast(t("trustTooLong"), "error");
+      return;
+    }
+    const total = Math.min(TRUST_MAX_MINUTES, remainingMin + extra);
     post("/api/trust", { minutes: total },
       t("trustExtendedToast", { duration: fmtDurationMinutes(total) }));
   } else if (action === "trust-cancel") {
@@ -1919,11 +1975,38 @@ $("relayUrlInput").addEventListener("input", () => { relayUrlDirty = true; });
 $("relayForm").addEventListener("submit", ev => {
   ev.preventDefault();
   const url = $("relayUrlInput").value.trim();
-  const token = $("relayTokenInput").value;
-  post("/api/relay", { url: url, token: token, preset: relayPreset() }, t("relaySavedToast"))
+  const apiKey = $("relayTokenInput").value;
+  post("/api/relay", { url: url, api_key: apiKey, preset: relayPreset() }, t("relaySavedToast"))
     .then(ok => {
       if (ok) { $("relayTokenInput").value = ""; relayUrlDirty = false; }
     });
+});
+
+/* ---------- audit chain verification ---------- */
+$("auditVerifyBtn").addEventListener("click", function () {
+  const result = $("auditVerifyResult");
+  this.disabled = true;
+  result.className = "update-result";
+  result.textContent = t("auditVerifying");
+  api("POST", "/api/audit/verify", {}).then(data => {
+    data = data || {};
+    if (data.valid === true) {
+      result.className = "update-result ok";
+      result.textContent = t("auditVerifyOk", { n: fmtNum(data.entries || 0) })
+        + (data.anchored === false && (data.entries || 0) > 0
+          ? t("auditVerifyRotatedNote") : "");
+    } else {
+      result.className = "update-result err";
+      result.textContent = t("auditVerifyBroken", {
+        file: data.broken_file || "audit.log",
+        line: fmtNum(data.broken_line || 0)
+      });
+    }
+    pollNow();
+  }).catch(err => {
+    result.className = "update-result err";
+    result.textContent = t("errorPrefix", { error: err.message });
+  }).then(() => { this.disabled = false; });
 });
 
 /* ---------- updates (defensive: endpoint may not exist yet) ---------- */
@@ -2000,7 +2083,7 @@ function copyText(text) {
 /* ================= init ================= */
 try {
   const savedPreset = localStorage.getItem("musedesk_relay_preset");
-  if (savedPreset === "custom" || savedPreset === "deepnote") {
+  if (savedPreset === "custom" || savedPreset === "deepnote" || savedPreset === "cloudflare") {
     $("relayPresetSelect").value = savedPreset;
   }
 } catch (e) { /* ignore */ }

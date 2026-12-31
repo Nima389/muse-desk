@@ -24,7 +24,8 @@ fn early_log(msg: &str) {
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("agent.log");
     if std::fs::metadata(&path).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false) {
-        let _ = std::fs::rename(&path, dir.join("agent.log.1"));
+        // Deletes agent.log.1 first: Windows rename cannot replace it.
+        let _ = state::rotate_log_file(&path);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "[{}] {}", state::now_ms(), msg);
@@ -69,12 +70,27 @@ fn main() {
     }
 
     match ui::start_ui_server(shared.clone()) {
-        Ok(port) => log_line(&shared, &format!("Muse Desk panel: http://127.0.0.1:{}", port)),
-        Err(e) => log_line(&shared, &format!("UI server failed: {}", e)),
+        Ok(port) => {
+            // Next to ui-token.txt, so the Tauri shell can find the
+            // actually-bound port (it may differ from the default
+            // when 8765 was taken) instead of assuming one.
+            let _ = std::fs::write(
+                shared.data_dir.join("panel-port.txt"),
+                port.to_string(),
+            );
+            log_line(&shared, &format!("Muse Desk panel: http://127.0.0.1:{}", port))
+        }
+        Err(e) => {
+            // No bound port: remove any stale file from a prior run.
+            let _ = std::fs::remove_file(shared.data_dir.join("panel-port.txt"));
+            log_line(&shared, &format!("UI server failed: {}", e))
+        }
     }
 
     net::start_pairing_loop(shared.clone());
     net::start_client_manager(shared.clone());
+    state::start_terminal_sweeper(shared.clone());
+    state::start_config_flusher(shared.clone());
     shared.audit("agent", "started", &format!("version {}", env!("CARGO_PKG_VERSION")));
 
     #[cfg(windows)]
@@ -97,6 +113,7 @@ fn main() {
         let shared_pause = shared.clone();
         let shared_paused = shared.clone();
         let shared_lang = shared.clone();
+        let shared_quit = shared.clone();
         let tray_ok = platform::win::run_tray(platform::win::TrayCallbacks {
             on_open_ui: Box::new(move || {
                 let _ = platform::open_panel(&ui::ui_url(&shared_open));
@@ -105,8 +122,8 @@ fn main() {
                 let was_paused = shared_pause
                     .inner
                     .lock()
-                    .map(|st| st.paused)
-                    .unwrap_or(false);
+                    .unwrap_or_else(|e| e.into_inner())
+                    .paused;
                 if was_paused {
                     shared_pause.resume();
                 } else {
@@ -117,8 +134,9 @@ fn main() {
                 let language = shared_pause
                     .inner
                     .lock()
-                    .map(|st| st.language.clone())
-                    .unwrap_or_else(|_| "fa".to_string());
+                    .unwrap_or_else(|e| e.into_inner())
+                    .language
+                    .clone();
                 let texts = platform::tray_texts(&language);
                 platform::notify(
                     "Muse Desk",
@@ -132,22 +150,26 @@ fn main() {
             on_toggle_popup: Box::new(|| {
                 popup::toggle();
             }),
-            on_quit: Box::new(|| {
+            on_quit: Box::new(move || {
+                // Graceful exit: deny pending approvals, shut down
+                // terminals, audit "stopped", save state, then exit.
+                shared_quit.shutdown_for_exit();
                 std::process::exit(0);
             }),
             is_paused: Box::new(move || {
                 shared_paused
                     .inner
                     .lock()
-                    .map(|st| st.paused)
-                    .unwrap_or(false)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .paused
             }),
             language: Box::new(move || {
                 shared_lang
                     .inner
                     .lock()
-                    .map(|st| st.language.clone())
-                    .unwrap_or_else(|_| "fa".to_string())
+                    .unwrap_or_else(|e| e.into_inner())
+                    .language
+                    .clone()
             }),
         });
         if !tray_ok {

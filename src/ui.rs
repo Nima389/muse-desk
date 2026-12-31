@@ -12,6 +12,34 @@ static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 
+/// Hard cap for a temporary-trust window: 24 hours. The panel enforces
+/// the same cap in the UI; this is the authoritative check, so a direct
+/// API call cannot grant a longer window either.
+pub const MAX_TRUST_MINUTES: u64 = 1440;
+
+fn validate_trust_minutes(minutes: u64) -> Result<(), String> {
+    if minutes > MAX_TRUST_MINUTES {
+        return Err("بازه اعتماد حداکثر ۲۴ ساعت (۱۴۴۰ دقیقه) است".into());
+    }
+    Ok(())
+}
+
+/// Relay credential from a POST /api/relay body: `api_key` is
+/// preferred, `token` remains for compatibility with older panels.
+/// The format is deliberately not validated here — the relay decides
+/// (an mdk1.* API key, a legacy token, or a self-hosted token). An
+/// empty value means "keep the existing credential".
+fn relay_credential_from_body(body: &Value) -> String {
+    for field in ["api_key", "token"] {
+        if let Some(v) = body.get(field).and_then(|v| v.as_str()) {
+            if !v.is_empty() {
+                return v.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 pub fn ui_port() -> u16 {
     env_var("MUSEDESK_UI_PORT", "2BDESK_UI_PORT")
         .and_then(|v| v.parse().ok())
@@ -46,25 +74,30 @@ pub fn start_ui_server(shared: Arc<Shared>) -> Result<u16, String> {
     let listener = listener.ok_or_else(|| format!("پورت پنل محلی {} آزاد نیست", base_port))?;
     BOUND_PORT.store(bound_port, Ordering::SeqCst);
     // Local trust boundary: the Tauri shell (same user) reads the panel
-    // token from the data dir to open the panel. The data dir is inside
-    // the user's profile; the token never leaves 127.0.0.1.
+    // token and the actually-bound panel port from the data dir to open
+    // the panel (the port can differ from the 8765 default when that
+    // port was taken). The data dir is inside the user's profile; the
+    // token never leaves 127.0.0.1.
     {
         let token = shared.inner.lock().unwrap().ui_token.clone();
-        let path = shared.data_dir.join("ui-token.txt");
-        if std::fs::write(&path, &token).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        for (name, contents) in [
+            ("ui-token.txt", token),
+            ("panel-port.txt", bound_port.to_string()),
+        ] {
+            let path = shared.data_dir.join(name);
+            if std::fs::write(&path, &contents).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
             }
         }
     }
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            if let Ok(stream) = stream {
-                let shared_clone = shared.clone();
-                std::thread::spawn(move || handle_connection(shared_clone, stream));
-            }
+        for stream in listener.incoming().flatten() {
+            let shared_clone = shared.clone();
+            std::thread::spawn(move || handle_connection(shared_clone, stream));
         }
     });
     Ok(bound_port)
@@ -221,6 +254,26 @@ fn handle_connection(shared: Arc<Shared>, mut stream: std::net::TcpStream) {
 
     if req.method == "GET" && (path_only == "/" || path_only == "/index.html") {
         respond(&mut stream, 200, "text/html; charset=utf-8", INDEX_HTML);
+        return;
+    }
+
+    // Unauthenticated identity/health probe for the Tauri shell: it
+    // must confirm the process on the panel port really is this agent
+    // (not some other local HTTP server) before navigating the webview
+    // to it with the panel token. Reveals nothing beyond app name,
+    // version and the bound port, and only to loopback callers that
+    // already passed the Host/Origin guard above.
+    if req.method == "GET" && path_only == "/api/health" {
+        respond_json(
+            &mut stream,
+            200,
+            &Value::obj(vec![
+                ("ok", Value::from(true)),
+                ("app", Value::from("musedesk")),
+                ("version", Value::from(env!("CARGO_PKG_VERSION"))),
+                ("port", Value::from(port as u64)),
+            ]),
+        );
         return;
     }
 
@@ -451,17 +504,14 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, 
             crate::update::update_apply(shared, body).map_err(|(_, msg)| msg)
         }
         "/api/trust" => {
-            // {minutes: N} custom window 1..=10080 (7 days); 0 cancels
-            // and immediately drops Trusted clients to the fallback tier.
+            // {minutes: N} custom window 1..=1440 (24 hours max);
+            // 0 cancels and immediately drops Trusted clients to the
+            // fallback tier.
             let minutes = match body.get("minutes") {
                 None => 0,
-                Some(v) => v
-                    .as_u64()
-                    .ok_or("minutes باید عدد باشد")?,
+                Some(v) => v.as_u64().ok_or("minutes باید عدد باشد")?,
             };
-            if minutes > 10080 {
-                return Err("بازه اعتماد حداکثر ۱۰۰۸۰ دقیقه (۷ روز) است".into());
-            }
+            validate_trust_minutes(minutes)?;
             if minutes == 0 {
                 shared.end_trust("trust-cancelled");
             } else {
@@ -490,6 +540,34 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, 
                     },
                 ),
                 ("trust_remaining_s", Value::from(remaining)),
+            ]))
+        }
+        "/api/audit/verify" => {
+            // Recompute the hash chain over audit.log.1 (rotated) and
+            // audit.log; see verify_audit_chain for the exact rules.
+            let result = verify_audit_chain(&shared.data_dir);
+            shared.audit(
+                "local.audit",
+                if result.valid {
+                    "verify-ok"
+                } else {
+                    "verify-failed"
+                },
+                &format!("{} entries checked", result.entries),
+            );
+            Ok(Value::obj(vec![
+                ("ok", Value::from(true)),
+                ("valid", Value::from(result.valid)),
+                ("entries", Value::from(result.entries)),
+                ("anchored", Value::from(result.anchored)),
+                (
+                    "broken_file",
+                    result.broken_file.map(Value::from).unwrap_or(Value::Null),
+                ),
+                (
+                    "broken_line",
+                    result.broken_line.map(Value::from).unwrap_or(Value::Null),
+                ),
             ]))
         }
         "/api/settings" => {
@@ -595,7 +673,10 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, 
         }
         "/api/relay" => {
             let url = body.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // api_key preferred, token for compatibility; the value
+            // is stored in the existing relay_token field either way
+            // (no config migration) and sent as Bearer unchanged.
+            let credential = relay_credential_from_body(body);
             if !url.is_empty() {
                 crate::net::relay_url_allowed(&url)?;
             }
@@ -616,16 +697,17 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, 
                 }
                 st.relay_url = url.clone();
                 st.persisted_relay_url = url.clone();
-                if !token.is_empty() {
-                    // empty token field means "keep existing"
-                    st.relay_token = token.clone();
-                    st.persisted_relay_token = token;
+                if !credential.is_empty() {
+                    // empty credential field means "keep existing"
+                    st.relay_token = credential.clone();
+                    st.persisted_relay_token = credential;
                 }
                 st.relay_connected = false;
                 st.relay_last_error = String::new();
             }
             shared.save();
-            shared.audit("local.relay", "configured", &url);
+            // Never audit the credential or the key-id URL path.
+            shared.audit("local.relay", "configured", "api-key configured");
             Ok(ok_json())
         }
         _ => {
@@ -709,5 +791,218 @@ fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, 
                 Err("مسیر نامعتبر".into())
             }
         }
+    }
+}
+
+/// Result of re-walking the audit hash chain on disk.
+struct AuditVerify {
+    valid: bool,
+    /// Entries that verified cleanly before any break.
+    entries: u64,
+    /// True when the first surviving entry chains from the genesis
+    /// hash (all-zero prev). False after log rotation has discarded
+    /// the oldest segment: the surviving chain is still internally
+    /// verified, but its first link points at a rotated-away entry.
+    anchored: bool,
+    broken_file: Option<&'static str>,
+    broken_line: Option<u64>,
+}
+
+/// Verify the hash-chained audit log in `data_dir` (`audit.log.1`, the
+/// rotated segment, followed by the active `audit.log`). Each entry's
+/// hash is recomputed exactly as `Shared::audit` computed it
+/// (`prev|ts|method|decision|detail`, SHA-256 hex) and each `prev`
+/// must equal the previous entry's hash. A torn final line in the
+/// active log (an append in flight while we read) is ignored; any
+/// other unparseable or mismatched line is reported as the break.
+fn verify_audit_chain(data_dir: &std::path::Path) -> AuditVerify {
+    let mut result = AuditVerify {
+        valid: true,
+        entries: 0,
+        anchored: false,
+        broken_file: None,
+        broken_line: None,
+    };
+    let mut expected_prev: Option<String> = None;
+    for name in ["audit.log.1", "audit.log"] {
+        let content = match std::fs::read_to_string(data_dir.join(name)) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                result.valid = false;
+                result.broken_file = Some(name);
+                return result;
+            }
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            let line_no = idx as u64 + 1;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry = match json::parse(line) {
+                Ok(v) => v,
+                Err(_) => {
+                    // Tolerate only a torn tail of the active log.
+                    let torn_tail =
+                        name == "audit.log" && idx + 1 == lines.len() && !content.ends_with('\n');
+                    if torn_tail {
+                        break;
+                    }
+                    result.valid = false;
+                    result.broken_file = Some(name);
+                    result.broken_line = Some(line_no);
+                    return result;
+                }
+            };
+            let fields = (
+                entry.get("ts").and_then(|v| v.as_u64()),
+                entry.get("method").and_then(|v| v.as_str()),
+                entry.get("decision").and_then(|v| v.as_str()),
+                entry.get("detail").and_then(|v| v.as_str()),
+                entry.get("prev").and_then(|v| v.as_str()),
+                entry.get("hash").and_then(|v| v.as_str()),
+            );
+            let (ts, method, decision, detail, prev, hash) = match fields {
+                (Some(ts), Some(m), Some(d), Some(detail), Some(p), Some(h)) => {
+                    (ts, m, d, detail, p, h)
+                }
+                _ => {
+                    result.valid = false;
+                    result.broken_file = Some(name);
+                    result.broken_line = Some(line_no);
+                    return result;
+                }
+            };
+            match &expected_prev {
+                None => {
+                    result.anchored = prev == "0".repeat(64);
+                }
+                Some(expected) if prev != expected => {
+                    result.valid = false;
+                    result.broken_file = Some(name);
+                    result.broken_line = Some(line_no);
+                    return result;
+                }
+                _ => {}
+            }
+            let recomputed = sha256_hex(
+                format!("{}|{}|{}|{}|{}", prev, ts, method, decision, detail).as_bytes(),
+            );
+            if recomputed != hash {
+                result.valid = false;
+                result.broken_file = Some(name);
+                result.broken_line = Some(line_no);
+                return result;
+            }
+            result.entries += 1;
+            expected_prev = Some(hash.to_string());
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_credential_prefers_api_key_over_token() {
+        let both = json::parse(r#"{"api_key":"mdk1.aaa","token":"legacy"}"#).unwrap();
+        assert_eq!(relay_credential_from_body(&both), "mdk1.aaa");
+        let legacy_only = json::parse(r#"{"token":"legacy"}"#).unwrap();
+        assert_eq!(relay_credential_from_body(&legacy_only), "legacy");
+        // Empty api_key (panel "keep existing") falls back to token.
+        let empty_key = json::parse(r#"{"api_key":"","token":"legacy"}"#).unwrap();
+        assert_eq!(relay_credential_from_body(&empty_key), "legacy");
+        let neither = json::parse(r#"{"url":"https://relay.example.com"}"#).unwrap();
+        assert_eq!(relay_credential_from_body(&neither), "");
+        // Non-string values are ignored, not a panic.
+        let wrong_type = json::parse(r#"{"api_key":42,"token":"legacy"}"#).unwrap();
+        assert_eq!(relay_credential_from_body(&wrong_type), "legacy");
+    }
+
+    #[test]
+    fn trust_window_capped_at_24h() {
+        assert!(validate_trust_minutes(0).is_ok());
+        assert!(validate_trust_minutes(480).is_ok());
+        assert!(validate_trust_minutes(MAX_TRUST_MINUTES).is_ok());
+        assert!(validate_trust_minutes(MAX_TRUST_MINUTES + 1).is_err());
+        assert!(validate_trust_minutes(10080).is_err());
+    }
+
+    fn audit_line(
+        prev: &str,
+        ts: u64,
+        method: &str,
+        decision: &str,
+        detail: &str,
+    ) -> (String, String) {
+        let hash =
+            sha256_hex(format!("{}|{}|{}|{}|{}", prev, ts, method, decision, detail).as_bytes());
+        let line = Value::obj(vec![
+            ("ts", Value::from(ts)),
+            ("method", Value::from(method)),
+            ("decision", Value::from(decision)),
+            ("detail", Value::from(detail)),
+            ("prev", Value::from(prev)),
+            ("hash", Value::from(hash.clone())),
+        ])
+        .to_string();
+        (line, hash)
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("musedesk-ui-test-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn audit_chain_verifies_and_detects_tamper() {
+        let dir = temp_dir("audit");
+        let genesis = "0".repeat(64);
+        let (l1, h1) = audit_line(&genesis, 1000, "shell.run", "approved", "echo hi");
+        let (l2, h2) = audit_line(&h1, 2000, "file.read", "executed", "a.txt");
+        let (l3, _h3) = audit_line(&h2, 3000, "local.pause", "paused", "stop");
+        std::fs::write(dir.join("audit.log"), format!("{}\n{}\n{}\n", l1, l2, l3)).unwrap();
+
+        let ok = verify_audit_chain(&dir);
+        assert!(ok.valid);
+        assert_eq!(ok.entries, 3);
+        assert!(ok.anchored);
+
+        // Tamper with the middle entry's detail: its hash no longer
+        // recomputes, so the break is reported at that line.
+        let tampered = l2.replace("a.txt", "b.txt");
+        std::fs::write(
+            dir.join("audit.log"),
+            format!("{}\n{}\n{}\n", l1, tampered, l3),
+        )
+        .unwrap();
+        let bad = verify_audit_chain(&dir);
+        assert!(!bad.valid);
+        assert_eq!(bad.entries, 1);
+        assert_eq!(bad.broken_file, Some("audit.log"));
+        assert_eq!(bad.broken_line, Some(2));
+
+        // Deleting the middle entry breaks the prev link of the third.
+        std::fs::write(dir.join("audit.log"), format!("{}\n{}\n", l1, l3)).unwrap();
+        let gap = verify_audit_chain(&dir);
+        assert!(!gap.valid);
+        assert_eq!(gap.broken_line, Some(2));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audit_chain_missing_log_is_empty_and_valid() {
+        let dir = temp_dir("audit-empty");
+        let result = verify_audit_chain(&dir);
+        assert!(result.valid);
+        assert_eq!(result.entries, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,0 +1,93 @@
+name: CI
+
+# Fast feedback on every branch push and pull request. Release
+# packaging lives in release.yml / tauri-windows.yml (tag builds).
+#
+# fmt/clippy are non-failing for now: the codebase predates both
+# gates (hundreds of rustfmt diffs and pre-existing clippy warnings
+# across src/). They still run on every push so new drift is visible
+# in the log. Flip them to hard gates (`cargo fmt --check` as-is and
+# `cargo clippy --all-targets -- -D warnings`) once a dedicated
+# formatting/clippy cleanup commit lands.
+
+"on":
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (fmt, clippy, tests, e2e)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (with rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: cargo fmt --check (non-failing for now, see header)
+        run: |
+          cargo fmt --check || echo "::warning::cargo fmt --check found formatting drift (non-failing until the formatting cleanup lands)"
+
+      - name: cargo clippy (warnings shown, non-failing for now)
+        run: cargo clippy --all-targets
+
+      - name: cargo test
+        run: cargo test
+
+      - name: Build agent binary for the e2e test
+        run: cargo build
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Relay/client tests (node --test)
+        run: node --test tests/relay-client.test.mjs
+
+      - name: End-to-end test (agent + relay + client)
+        run: python3 tests/e2e.py
+
+  windows:
+    name: Windows (release build + --version smoke)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build MuseDesk.exe (release)
+        run: cargo build --release
+
+      - name: Smoke test MuseDesk.exe --version
+        shell: pwsh
+        run: |
+          $exe = "target/release/MuseDesk.exe"
+          if (-not (Test-Path $exe)) { throw "$exe was not built" }
+          # Release builds use the Windows GUI subsystem, so launch via
+          # Start-Process -Wait to reliably get the exit code and any
+          # redirected stdout.
+          $proc = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru `
+            -RedirectStandardOutput version-out.txt -RedirectStandardError version-err.txt
+          $out = (Get-Content version-out.txt -Raw -ErrorAction SilentlyContinue)
+          $err = (Get-Content version-err.txt -Raw -ErrorAction SilentlyContinue)
+          Write-Host "exit code: $($proc.ExitCode)"
+          Write-Host "stdout: $out"
+          Write-Host "stderr: $err"
+          if ($proc.ExitCode -ne 0) { throw "MuseDesk.exe --version exited with $($proc.ExitCode)" }
+          if ($out -and $out -notmatch "MuseDesk") { throw "unexpected --version output: $out" }

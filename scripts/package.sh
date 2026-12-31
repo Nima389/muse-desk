@@ -5,8 +5,9 @@
 # historical delivery folder ~/workspace/goals/2b-pc/files/ when it
 # exists, otherwise ./dist/. The GitHub release workflow sets OUT_DIR.
 #
-# The zip contains MuseDesk.exe, the installer/uninstaller, install
-# READMEs, docs, relay, client, and a SHA256SUMS.txt for the exe.
+# The zip contains MuseDesk.exe, MuseDeskPanel.exe (when built), the
+# installer/uninstaller, install READMEs, docs, relay, client, and a
+# SHA256SUMS.txt covering both executables.
 # Next to the zip we write SHA256SUMS.txt (and a SHA256SUMS copy) with
 # the zip's own hash - the auto-updater verifies downloads against it.
 # Set SIGN=1 to also produce detached minisign/signify signatures
@@ -43,9 +44,18 @@ cp docs/*.fa.md "$STAGE/docs/"
 cp relay/relay.mjs relay/package.json relay/README.md "$STAGE/relay/"
 # Client file name is owned by the client; ship whatever .mjs it provides.
 cp client/*.mjs "$STAGE/client/"
-# Checksum of the exe, verifiable after extraction with:
+# Checksums of BOTH executables, verifiable after extraction with:
 #   sha256sum -c SHA256SUMS.txt        (inside the extracted MuseDesk folder)
-(cd "$STAGE" && sha256sum MuseDesk.exe MuseDeskPanel.exe > SHA256SUMS.txt 2>/dev/null || sha256sum MuseDesk.exe > SHA256SUMS.txt; cp SHA256SUMS.txt SHA256SUMS)
+# MuseDeskPanel.exe is listed whenever it is in the package; if it was
+# not built (see the NOTE above) the sums cover MuseDesk.exe only and
+# we say so loudly instead of silently shipping a partial list.
+if [ -f "$STAGE/MuseDeskPanel.exe" ]; then
+    (cd "$STAGE" && sha256sum MuseDesk.exe MuseDeskPanel.exe > SHA256SUMS.txt)
+else
+    echo "WARNING: MuseDeskPanel.exe missing; in-zip SHA256SUMS.txt covers MuseDesk.exe only." >&2
+    (cd "$STAGE" && sha256sum MuseDesk.exe > SHA256SUMS.txt)
+fi
+cp "$STAGE/SHA256SUMS.txt" "$STAGE/SHA256SUMS"
 
 if [ -n "${OUT_DIR:-}" ]; then
     OUT="$OUT_DIR"

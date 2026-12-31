@@ -26,7 +26,7 @@
 // ~4 requests per 512KiB chunk across both peers),
 // RELAY_MAILBOX_RATE_LIMIT_PER_MIN (per-mailbox request cap, default 1200).
 //
-// Version 0.2.0. Mailbox ids are opaque 64-hex strings: both the legacy
+// Version 0.3.1. Mailbox ids are opaque 64-hex strings: both the legacy
 // 2bdesk-labelled derivations and the musedesk-labelled v2 derivations
 // produce ids of exactly that shape, and both are accepted. Envelopes are
 // stored as opaque JSON regardless of their inner protocol version (v1 or
@@ -49,11 +49,50 @@ export const MAX_TOTAL_MESSAGES = 20000;
 export const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 export const MAX_MAILBOX_BYTES = 16 * 1024 * 1024;
 export const MAX_WAITERS_PER_MAILBOX = 20;
-export const RELAY_VERSION = '0.2.0';
+export const RELAY_VERSION = '0.3.1';
 export const DEFAULT_MAILBOX_RATE_LIMIT_PER_MIN = 1200;
 
 const MAILBOX_ROUTE = /^\/v1\/mailbox\/([^/]+)\/messages$/;
 const MAILBOX_ID = /^[0-9a-fA-F]{64}$/;
+
+/**
+ * Register a long-poll waiter, then immediately recheck for messages
+ * (missed-wakeup double-check): a message that landed between the
+ * caller's first check and waiter registration must finish the wait at
+ * once instead of sleeping until the wait timeout. Resolves with the
+ * recheck result when it is non-empty, otherwise with undefined when
+ * woken (a poster calls every waiter in the set), when `finish()` is
+ * called (e.g. client disconnect), or on timeout — the caller then
+ * rechecks. Keep in sync with relay-cloudflare/src/lib.mjs (separate
+ * deployments, no shared import).
+ */
+export function waitWithRecheck(waiters, recheck, waitMs) {
+  let finish = () => {};
+  const promise = new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => finish(), waitMs);
+    finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      waiters.delete(finish);
+      resolve(value);
+    };
+    waiters.add(finish);
+    let messages;
+    try {
+      messages = recheck();
+    } catch (err) {
+      settled = true;
+      clearTimeout(timer);
+      waiters.delete(finish);
+      reject(err);
+      return;
+    }
+    if (messages?.length) finish(messages);
+  });
+  return { promise, finish: () => finish() };
+}
 
 function sendJson(res, status, obj, extraHeaders = {}) {
   const body = JSON.stringify(obj);
@@ -271,18 +310,17 @@ export function createRelayServer(options = {}) {
       return sendError(res, 429, 'too_many_waiters', { 'retry-after': '5' });
     }
     if (messages.length === 0 && waitSeconds > 0) {
-      await new Promise((resolve) => {
-        const timer = setTimeout(finish, waitSeconds * 1000);
-        function finish() {
-          clearTimeout(timer);
-          box.waiters.delete(finish);
-          resolve();
-        }
-        box.waiters.add(finish);
-        res.on('close', finish); // client went away; stop waiting
-      });
+      // Double-check after registering the waiter (see waitWithRecheck).
+      const waiting = waitWithRecheck(
+        box.waiters,
+        () => messagesAfter(box, after),
+        waitSeconds * 1000,
+      );
+      res.on('close', waiting.finish); // client went away; stop waiting
+      const early = await waiting.promise;
+      res.off('close', waiting.finish);
       if (res.writableEnded || res.destroyed) return;
-      messages = messagesAfter(box, after);
+      messages = early?.length ? early : messagesAfter(box, after);
     }
 
     const cursor = messages.length > 0 ? messages[messages.length - 1].cursor : after;

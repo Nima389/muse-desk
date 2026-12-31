@@ -132,6 +132,71 @@ pub fn process_list() -> Vec<Value> {
     }
 }
 
+/// Process names that belong to Muse Desk itself: the agent, the
+/// Tauri panel and the popup companion (in-process today, but protected
+/// by name too in case it ever becomes a separate process).
+fn is_musedesk_process_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    matches!(stem, "musedesk" | "musedeskpanel" | "musedesk-popup" | "musedeskpopup")
+}
+
+/// Pure protection check (unit-tested). `processes` is
+/// (pid, name, parent_pid). A pid is protected when it is the agent
+/// itself, a Muse Desk process by name, or a descendant of the agent
+/// or of a Muse Desk process (panel webview children, terminal/shell
+/// children) — killing any of those through process.kill would let a
+/// client take out the panel/popup or bypass terminal.kill.
+pub fn is_protected_pid(pid: u32, own_pid: u32, processes: &[(u32, String, u32)]) -> bool {
+    if pid == own_pid {
+        return true;
+    }
+    let find = |target: u32| processes.iter().find(|(p, _, _)| *p == target);
+    if let Some((_, name, _)) = find(pid) {
+        if is_musedesk_process_name(name) {
+            return true;
+        }
+    }
+    // Walk the ancestor chain (bounded; parent pids can cycle after
+    // pid reuse).
+    let mut current = pid;
+    for _ in 0..64 {
+        let Some((_, _, parent)) = find(current) else { break };
+        let parent = *parent;
+        if parent == 0 || parent == current {
+            break;
+        }
+        if parent == own_pid {
+            return true;
+        }
+        if let Some((_, name, _)) = find(parent) {
+            if is_musedesk_process_name(name) {
+                return true;
+            }
+        }
+        current = parent;
+    }
+    false
+}
+
+/// Live version of is_protected_pid over the current process list.
+pub fn is_protected_process(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let processes: Vec<(u32, String, u32)> = process_list()
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p.get("pid").and_then(|v| v.as_u64())? as u32,
+                p.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                p.get("parent_pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            ))
+        })
+        .collect();
+    is_protected_pid(pid, std::process::id(), &processes)
+}
+
 #[allow(dead_code)]
 pub fn kill_process(pid: u32) -> Result<(), String> {
     if pid == std::process::id() {
@@ -596,9 +661,23 @@ mod linux {
                                 .and_then(|v| v.parse::<u64>().ok())
                         })
                         .unwrap_or(0);
+                    // /proc/<pid>/stat: pid (comm) state ppid ...;
+                    // comm may contain spaces/parens, so parse after
+                    // the last ')'.
+                    let parent_pid = std::fs::read_to_string(format!("/proc/{}/stat", pid))
+                        .ok()
+                        .and_then(|stat| {
+                            let after = stat.rsplit(')').next()?.trim().to_string();
+                            after
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|v| v.parse::<u64>().ok())
+                        })
+                        .unwrap_or(0);
                     result.push(Value::obj(vec![
                         ("pid", Value::from(pid)),
                         ("name", Value::from(comm)),
+                        ("parent_pid", Value::from(parent_pid)),
                         ("mem_bytes", Value::from(rss_kb * 1024)),
                     ]));
                 }
@@ -1894,7 +1973,10 @@ pub mod win {
                     if event == 0x0205 || event == 0x0202 {
                         // WM_RBUTTONUP / WM_LBUTTONUP -> menu (right) or open (left double handled below)
                         if event == 0x0202 {
-                            if let Ok(guard) = TRAY_CALLBACKS.lock() {
+                            {
+                                let guard = TRAY_CALLBACKS
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
                                 if let Some(cb) = guard.as_ref() {
                                     (cb.on_open_ui)();
                                 }
@@ -1906,7 +1988,10 @@ pub mod win {
                     0
                 }
                 WM_HOTKEY => {
-                    if let Ok(guard) = TRAY_CALLBACKS.lock() {
+                    {
+                        let guard = TRAY_CALLBACKS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         if let Some(cb) = guard.as_ref() {
                             (cb.on_toggle_pause)();
                         }
@@ -1916,7 +2001,10 @@ pub mod win {
                 0x0111 => {
                     // WM_COMMAND
                     let id = wparam & 0xffff;
-                    if let Ok(guard) = TRAY_CALLBACKS.lock() {
+                    {
+                        let guard = TRAY_CALLBACKS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         if let Some(cb) = guard.as_ref() {
                             match id {
                                 1 => (cb.on_open_ui)(),
@@ -1944,14 +2032,13 @@ pub mod win {
         if menu.is_null() {
             return;
         }
-        let (paused, language) = TRAY_CALLBACKS
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.as_ref()
-                    .map(|cb| ((cb.is_paused)(), (cb.language)()))
-            })
-            .unwrap_or((false, "fa".to_string()));
+        let (paused, language) = {
+            let guard = TRAY_CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .as_ref()
+                .map(|cb| ((cb.is_paused)(), (cb.language)()))
+                .unwrap_or((false, "fa".to_string()))
+        };
         let items = super::tray_labels(&language, paused);
         for (id, text) in items {
             let w = wide(text);
@@ -2002,7 +2089,8 @@ pub mod win {
     /// Returns false if the tray window/icon could not be created.
     pub fn run_tray(callbacks: TrayCallbacks) -> bool {
         unsafe {
-            if let Ok(mut guard) = TRAY_CALLBACKS.lock() {
+            {
+                let mut guard = TRAY_CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
                 *guard = Some(callbacks);
             }
             let class_name = wide("MuseDeskTrayWindow");
@@ -2036,11 +2124,13 @@ pub mod win {
             } else {
                 embedded
             };
-            let language = TRAY_CALLBACKS
-                .lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(|cb| (cb.language)()))
-                .unwrap_or_else(|| "fa".to_string());
+            let language = {
+                let guard = TRAY_CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .as_ref()
+                    .map(|cb| (cb.language)())
+                    .unwrap_or_else(|| "fa".to_string())
+            };
             let texts = super::tray_texts(&language);
             let tip: Vec<u16> = texts.tooltip.encode_utf16().take(127).collect();
             data.tip[..tip.len()].copy_from_slice(&tip);
@@ -2127,5 +2217,31 @@ mod panel_open_tests {
         // Unknown language falls back to Persian, like the popup.
         assert_eq!(tray_labels("xx", false)[3].1, "خروج");
         assert!(tray_texts("en").tooltip.contains("Muse access"));
+    }
+
+    #[test]
+    fn protected_pids_cover_panel_popup_and_children() {
+        // agent=100, panel=200 (child of agent), webview=201 (child of
+        // panel), shell=300 (child of agent), other=400, otherchild=401.
+        let procs: Vec<(u32, String, u32)> = vec![
+            (100, "MuseDesk.exe".into(), 1),
+            (200, "MuseDeskPanel.exe".into(), 100),
+            (201, "msedgewebview2.exe".into(), 200),
+            (300, "powershell.exe".into(), 100),
+            (400, "notepad.exe".into(), 1),
+            (401, "conhost.exe".into(), 400),
+            // Panel relaunched by someone else: protected by name.
+            (500, "musedeskpanel.exe".into(), 1),
+            (501, "MuseDeskPopup.exe".into(), 1),
+        ];
+        assert!(is_protected_pid(100, 100, &procs));
+        assert!(is_protected_pid(200, 100, &procs));
+        assert!(is_protected_pid(201, 100, &procs));
+        assert!(is_protected_pid(300, 100, &procs));
+        assert!(is_protected_pid(500, 100, &procs));
+        assert!(is_protected_pid(501, 100, &procs));
+        assert!(!is_protected_pid(400, 100, &procs));
+        assert!(!is_protected_pid(401, 100, &procs));
+        assert!(!is_protected_pid(999, 100, &procs));
     }
 }

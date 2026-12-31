@@ -1,20 +1,31 @@
 //! Muse Desk panel window (Tauri v2).
 //!
 //! This is only a shell: the real panel is served by the MuseDesk agent
-//! on `http://127.0.0.1:8765`. On startup the shell
-//!   1. checks whether the agent answers on 127.0.0.1:8765,
-//!   2. if not, tries to launch `MuseDesk.exe` from the install folder
-//!      (`%LOCALAPPDATA%\MuseDesk`, falling back to the pre-0.2.0
-//!      `%LOCALAPPDATA%\2BDesk\2BDesk.exe`, or an exe sitting next to
-//!      this one),
-//!   3. navigates the webview to the panel once the agent is up.
+//! on loopback. The agent normally binds `127.0.0.1:8765`, but falls
+//! back to the next free port when 8765 is taken, so on startup the
+//! shell
+//!   1. reads the actually-bound port from
+//!      `%APPDATA%\MuseDesk\panel-port.txt` (written by the agent next
+//!      to `ui-token.txt`), falling back to 8765,
+//!   2. validates that the process answering there really is the
+//!      Muse Desk agent via its `GET /api/health` identity response
+//!      (never navigates the webview — with the panel token — to some
+//!      other local HTTP server that happens to hold the port),
+//!   3. if no healthy agent answers, tries to launch `MuseDesk.exe`
+//!      from the install folder (`%LOCALAPPDATA%\MuseDesk`, falling
+//!      back to the pre-0.2.0 `%LOCALAPPDATA%\2BDesk\2BDesk.exe`, or an
+//!      exe sitting next to this one) and polls again, re-reading
+//!      `panel-port.txt` each time,
+//!   4. navigates the webview to the panel once the agent is up.
 //!
 //! The panel itself is token-protected. If the agent has written a UI
 //! token file into its data folder (`%APPDATA%\MuseDesk\ui-token.txt`
 //! or `panel-token.txt`), the shell appends it as `?t=...`.
-//! `MUSEDESK_PANEL_URL` overrides the whole URL. Without a token the
-//! panel page explains that it must be opened from the agent's tray
-//! icon; the shell never invents or bypasses credentials.
+//! `MUSEDESK_PANEL_URL` / `--panel-url=` override the whole URL; a
+//! loopback override is health-validated the same way before
+//! navigating. Without a token the panel page explains that it must be
+//! opened from the agent's tray icon; the shell never invents or
+//! bypasses credentials.
 //!
 //! Closing the window hides it to the tray; Quit lives in the tray menu.
 
@@ -28,11 +39,40 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, WindowEvent};
 
 const PANEL_HOST: &str = "127.0.0.1";
-const PANEL_PORT: u16 = 8765;
+const DEFAULT_PANEL_PORT: u16 = 8765;
 
-/// True if something answers HTTP on the panel port.
-fn agent_running() -> bool {
-    let Ok(mut addrs) = (PANEL_HOST, PANEL_PORT).to_socket_addrs() else {
+/// The agent's data folder (`%APPDATA%\MuseDesk` on Windows), where it
+/// leaves `ui-token.txt` and `panel-port.txt` for this shell.
+fn agent_data_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("MuseDesk"))
+}
+
+/// Port recorded by the agent in `panel-port.txt`, if present and sane.
+fn panel_port_from_file() -> Option<u16> {
+    let path = agent_data_dir()?.join("panel-port.txt");
+    let text = std::fs::read_to_string(path).ok()?;
+    text.trim().parse::<u16>().ok().filter(|port| *port != 0)
+}
+
+/// Ports worth probing, best first: the agent-recorded port, then the
+/// 8765 default (covers a stale/missing port file and older agents).
+fn candidate_ports() -> Vec<u16> {
+    let mut ports = Vec::new();
+    if let Some(port) = panel_port_from_file() {
+        ports.push(port);
+    }
+    if !ports.contains(&DEFAULT_PANEL_PORT) {
+        ports.push(DEFAULT_PANEL_PORT);
+    }
+    ports
+}
+
+/// True only if the Muse Desk agent itself answers on `port`: an
+/// HTTP 200 from `GET /api/health` whose JSON identifies the app.
+/// Any other local server holding the port fails this check, so the
+/// panel token is never sent to it.
+fn agent_healthy(port: u16) -> bool {
+    let Ok(mut addrs) = (PANEL_HOST, port).to_socket_addrs() else {
         return false;
     };
     let Some(addr) = addrs.next() else {
@@ -42,12 +82,37 @@ fn agent_running() -> bool {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let _ = stream.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
-    let mut buf = [0u8; 64];
-    match stream.read(&mut buf) {
-        Ok(n) if n > 0 => buf[..n].starts_with(b"HTTP/"),
-        _ => false,
+    // The agent's Host guard requires the exact loopback host:port.
+    let request = format!(
+        "GET /api/health HTTP/1.0\r\nHost: {PANEL_HOST}:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
     }
+    let mut response = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                response.extend_from_slice(&buf[..n]);
+                if response.len() > 8192 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&response);
+    let status_ok = text.starts_with("HTTP/1.1 200") || text.starts_with("HTTP/1.0 200");
+    status_ok && text.contains("\"ok\":true") && text.contains("\"app\":\"musedesk\"")
+}
+
+/// First candidate port where the agent passes the health check.
+fn healthy_port() -> Option<u16> {
+    candidate_ports()
+        .into_iter()
+        .find(|port| agent_healthy(*port))
 }
 
 /// Candidate locations for the agent executable, newest first.
@@ -75,35 +140,54 @@ fn launch_agent() -> Result<PathBuf, String> {
             return Ok(exe);
         }
     }
-    Err(
-        "MuseDesk.exe was not found. Install Muse Desk first \
+    Err("MuseDesk.exe was not found. Install Muse Desk first \
          (expected in %LOCALAPPDATA%\\MuseDesk)."
-            .to_string(),
-    )
+        .to_string())
 }
 
-/// The URL to open in the webview, including the UI token if the agent
-/// left one in its data folder.
-fn panel_url() -> String {
+/// Explicit panel URL override (`--panel-url=` arg, which the agent
+/// passes via environment in practice, or `MUSEDESK_PANEL_URL`).
+fn override_panel_url() -> Option<String> {
     // Agent passes the URL (with UI token) via environment, never on
     // the command line; --panel-url= is accepted for manual launches.
     for arg in std::env::args() {
         if let Some(url) = arg.strip_prefix("--panel-url=") {
             if url.starts_with("http://127.0.0.1") {
-                return url.to_string();
+                return Some(url.to_string());
             }
         }
     }
     if let Ok(url) = std::env::var("MUSEDESK_PANEL_URL") {
         if !url.trim().is_empty() {
-            return url;
+            return Some(url);
         }
     }
-    let base = format!("http://{PANEL_HOST}:{PANEL_PORT}/");
-    if let Ok(appdata) = std::env::var("APPDATA") {
+    None
+}
+
+/// Port of a loopback override URL, for health validation. `None` for
+/// non-loopback overrides (explicitly user-configured; navigated as-is).
+fn loopback_override_port(url: &str) -> Option<u16> {
+    let rest = url.strip_prefix("http://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().ok()?),
+        None => (authority, 80),
+    };
+    if host == PANEL_HOST || host == "localhost" {
+        Some(port)
+    } else {
+        None
+    }
+}
+
+/// The panel URL on a health-validated port, including the UI token if
+/// the agent left one in its data folder.
+fn panel_url(port: u16) -> String {
+    let base = format!("http://{PANEL_HOST}:{port}/");
+    if let Some(dir) = agent_data_dir() {
         for name in ["ui-token.txt", "panel-token.txt"] {
-            let path = PathBuf::from(&appdata).join("MuseDesk").join(name);
-            if let Ok(token) = std::fs::read_to_string(&path) {
+            if let Ok(token) = std::fs::read_to_string(dir.join(name)) {
                 let token = token.trim();
                 if !token.is_empty()
                     && token
@@ -118,31 +202,59 @@ fn panel_url() -> String {
     base
 }
 
-/// Make sure the agent is up (launching it if needed), then navigate
-/// the main window to the panel. Returns a status string for the UI.
-fn ensure_agent_and_open(app: &AppHandle) -> Result<String, String> {
-    if !agent_running() {
-        launch_agent()?;
-        // Give the agent a few seconds to bind the panel port.
-        let mut up = false;
-        for _ in 0..40 {
-            std::thread::sleep(Duration::from_millis(400));
-            if agent_running() {
-                up = true;
-                break;
-            }
-        }
-        if !up {
-            return Err(
-                "MuseDesk.exe was started but the panel did not answer on \
-                 127.0.0.1:8765. Check the agent log in %APPDATA%\\MuseDesk."
-                    .to_string(),
-            );
+/// Wait (launching the agent first if needed) until `check` reports a
+/// healthy agent, polling for a few seconds. `check` re-reads
+/// `panel-port.txt` on every poll, so an agent that had to move off
+/// the default port is found as soon as it writes the file.
+fn wait_for_agent(check: impl Fn() -> Option<u16>) -> Option<u16> {
+    if let Some(port) = check() {
+        return Some(port);
+    }
+    launch_agent().ok()?;
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(400));
+        if let Some(port) = check() {
+            return Some(port);
         }
     }
-    let url: tauri::Url = panel_url()
-        .parse()
-        .map_err(|e| format!("invalid panel URL: {e}"))?;
+    None
+}
+
+/// Make sure the agent is up (launching it if needed), health-validate
+/// it, then navigate the main window to the panel. Returns a status
+/// string for the UI.
+fn ensure_agent_and_open(app: &AppHandle) -> Result<String, String> {
+    let url = if let Some(override_url) = override_panel_url() {
+        if let Some(port) = loopback_override_port(&override_url) {
+            // Loopback override: the process there must still prove it
+            // is the agent before we navigate to it with a token.
+            wait_for_agent(|| agent_healthy(port).then_some(port)).ok_or_else(|| {
+                format!(
+                    "The Muse Desk agent did not answer its health check on \
+                     127.0.0.1:{port}. If an older agent is running, quit it \
+                     from the tray and try again; otherwise check the agent \
+                     log in %APPDATA%\\MuseDesk."
+                )
+            })?;
+        }
+        override_url
+    } else {
+        let tried = candidate_ports()
+            .iter()
+            .map(|port| port.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let port = wait_for_agent(healthy_port).ok_or_else(|| {
+            format!(
+                "MuseDesk.exe was started but the panel did not pass its \
+                 health check on 127.0.0.1 (tried port(s): {tried}). If an \
+                 older agent is running, quit it from the tray and try \
+                 again; otherwise check the agent log in %APPDATA%\\MuseDesk."
+            )
+        })?;
+        panel_url(port)
+    };
+    let url: tauri::Url = url.parse().map_err(|e| format!("invalid panel URL: {e}"))?;
     if let Some(window) = app.get_webview_window("main") {
         window
             .navigate(url)
@@ -155,7 +267,7 @@ fn ensure_agent_and_open(app: &AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 fn agent_status() -> bool {
-    agent_running()
+    healthy_port().is_some()
 }
 
 #[tauri::command]
@@ -192,8 +304,7 @@ pub fn run() {
             // the local loading page (../src/index.html);
             // ensure_agent_and_open navigates it to the panel as soon as
             // the agent answers.
-            let open_item =
-                MenuItem::with_id(app, "open", "Open panel", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "open", "Open panel", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
 

@@ -307,17 +307,39 @@ impl<'a> Parser<'a> {
                         b'u' => {
                             let hi = self.hex4()?;
                             if (0xd800..0xdc00).contains(&hi) {
-                                // surrogate pair
-                                if self.peek() == Some(b'\\') {
-                                    self.pos += 1;
-                                    self.expect(b'u')?;
-                                    let lo = self.hex4()?;
-                                    let c = 0x10000 + ((hi - 0xd800) << 10) + (lo.wrapping_sub(0xdc00) & 0x3ff);
-                                    out.push(char::from_u32(c).unwrap_or('\u{fffd}'));
+                                // High surrogate: only combine with an
+                                // immediately following \uDC00-\uDFFF low
+                                // surrogate. A lone high surrogate becomes
+                                // U+FFFD and must NOT consume (or mangle
+                                // via & 0x3ff) whatever escape follows it,
+                                // so look ahead and rewind on mismatch.
+                                let save = self.pos;
+                                let lo = if self.peek() == Some(b'\\')
+                                    && self.bytes.get(self.pos + 1) == Some(&b'u')
+                                {
+                                    self.pos += 2;
+                                    self.hex4().ok()
                                 } else {
-                                    out.push('\u{fffd}');
+                                    None
+                                };
+                                match lo {
+                                    Some(lo) if (0xdc00..0xe000).contains(&lo) => {
+                                        let c = 0x10000
+                                            + ((hi - 0xd800) << 10)
+                                            + (lo - 0xdc00);
+                                        out.push(
+                                            char::from_u32(c).unwrap_or('\u{fffd}'),
+                                        );
+                                    }
+                                    _ => {
+                                        self.pos = save;
+                                        out.push('\u{fffd}');
+                                    }
                                 }
                             } else {
+                                // Lone low surrogates (0xDC00..0xE000) are
+                                // not valid char values, so from_u32 gives
+                                // None and they also become U+FFFD here.
                                 out.push(char::from_u32(hi).unwrap_or('\u{fffd}'));
                             }
                         }
@@ -375,6 +397,23 @@ mod tests {
         let s = v.to_string();
         let v2 = parse(&s).unwrap();
         assert_eq!(v, v2);
+    }
+
+    #[test]
+    fn surrogate_pairs_and_lone_surrogates() {
+        let s = |input: &str| parse(input).unwrap().as_str().unwrap().to_string();
+        // Valid pair combines into the astral character.
+        assert_eq!(s(r#""\ud83d\ude00""#), "\u{1f600}");
+        // Lone high / low surrogates become U+FFFD.
+        assert_eq!(s(r#""\ud800""#), "\u{fffd}");
+        assert_eq!(s(r#""\udc00""#), "\u{fffd}");
+        assert_eq!(s(r#""\udfff""#), "\u{fffd}");
+        // A following non-low-surrogate escape is preserved, not
+        // consumed or folded into a bogus code point.
+        assert_eq!(s(r#""\ud800A""#), "\u{fffd}A");
+        assert_eq!(s(r#""\ud800\n""#), "\u{fffd}\n");
+        assert_eq!(s(r#""\ud800\ud800""#), "\u{fffd}\u{fffd}");
+        assert_eq!(s(r#""x\ud83dy""#), "x\u{fffd}y");
     }
 
     #[test]

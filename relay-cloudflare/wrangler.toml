@@ -14,6 +14,21 @@ class_name = "Mailbox"
 tag = "v1"
 new_sqlite_classes = ["Mailbox"]
 
+# Accounts database (D1). One-time setup:
+#   wrangler d1 create muse-desk-relay
+#     -> copy the printed database_id over the placeholder below
+#   wrangler d1 execute muse-desk-relay --local  --file=schema.sql
+#   wrangler d1 execute muse-desk-relay --remote --file=schema.sql
+# Without this binding the account routes answer
+# 503 accounts_not_configured; legacy token/mailbox routes keep working.
+[[d1_databases]]
+binding = "DB"
+database_name = "muse-desk-relay"
+database_id = "ac5f595f-b460-4348-93eb-be2e9995905d"
+
 # Secrets — set with `wrangler secret put`, never commit values:
-#   RELAY_SECRET   (required) token signing secret
-#   MASTER_TOKEN   (optional) extra bearer token
+#   RELAY_SECRET       (required) session + legacy token signing secret
+#   MASTER_TOKEN       (optional) extra legacy bearer token
+#   PBKDF2_ITERATIONS  (optional) password hashing cost, default 21000
+#                      (fits the Workers free-plan CPU budget; raise it
+#                      on a paid plan, old hashes upgrade on next login)

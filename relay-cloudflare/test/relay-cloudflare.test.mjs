@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   mintToken, tokenOk, nextCursor, messagesAfter, appendMessage,
-  pruneExpired, RateLimiter, TOKEN_RE,
+  pruneExpired, RateLimiter, TOKEN_RE, waitWithRecheck,
   MAX_MESSAGES_PER_MAILBOX, MESSAGE_TTL_MS,
 } from '../src/lib.mjs';
 
@@ -82,4 +82,34 @@ test('rate limiter fixed window', () => {
   assert.equal(rl.limited('1.2.3.4', 0), true);
   assert.equal(rl.limited('5.6.7.8', 0), false);
   assert.equal(rl.limited('1.2.3.4', 61_000), false); // window reset
+});
+
+test('waiter double-check: message landing before registration wakes at once (C3)', async () => {
+  const waiters = new Set();
+  const msgs = [];
+  // Mailbox.fetch checked (empty), then a post landed before the waiter
+  // was registered — the missed-wakeup window. Registration + recheck
+  // must return the message immediately, not sleep the full wait.
+  assert.deepEqual(messagesAfter(msgs, 0), []);
+  appendMessage(msgs, { n: 1 }, 10, 0);
+  const started = Date.now();
+  const early = await waitWithRecheck(waiters, () => messagesAfter(msgs, 0), 5000).promise;
+  assert.equal(early.length, 1);
+  assert.equal(early[0].envelope.n, 1);
+  assert.ok(Date.now() - started < 1000, 'double-check should not wait for timeout');
+  assert.equal(waiters.size, 0);
+
+  // Normal wake path: poster calls every waiter; caller rechecks.
+  const cursor = early[0].cursor;
+  const waiting = waitWithRecheck(waiters, () => messagesAfter(msgs, cursor), 5000);
+  assert.equal(waiters.size, 1);
+  appendMessage(msgs, { n: 2 }, 10, cursor);
+  for (const wake of [...waiters]) wake();
+  assert.equal(await waiting.promise, undefined);
+  assert.equal(messagesAfter(msgs, cursor).length, 1);
+  assert.equal(waiters.size, 0);
+
+  // Timeout path removes the waiter.
+  assert.equal(await waitWithRecheck(waiters, () => [], 20).promise, undefined);
+  assert.equal(waiters.size, 0);
 });

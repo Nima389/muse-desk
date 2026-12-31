@@ -4,6 +4,175 @@ All notable changes to Muse Desk are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-30
+
+### Added
+
+- **User accounts + API keys on the Cloudflare Workers relay**:
+  register/log in with email + password (no email verification — the
+  email is just an identifier) in the web portal the Worker serves at
+  `/`, then create API keys (`mdk1.<id>.<secret>`, shown exactly once,
+  up to 10 active keys per account). Each key has its own URL,
+  `https://<relay-host>/k/<key-id>`, used as the relay address in the
+  panel and the client; keys can be revoked individually (the rest of
+  the account keeps working), show created/last-used times, and the
+  account password can be changed from the portal. Accounts live in a
+  Cloudflare D1 database (`relay-cloudflare/schema.sql`); without the
+  D1 binding the account routes return `503 accounts_not_configured`
+  while the legacy routes keep working, and `/healthz` reports
+  `accounts: true/false`. Deployment steps are in
+  `docs/DEPLOY-RELAY.fa.md`.
+- **Client `--api-key` option** (the old `--relay-token` still works as
+  an alias): relay URLs with a path
+  (`https://relay.example.com/k/<key-id>`) are accepted, and
+  `whoami` reports the credential type (`api-key` vs `token`) without
+  revealing its value. Existing client state needs no migration.
+- **Rounded approval popup**: the Win32 popup window, buttons and
+  cards now have rounded corners (Windows 11 DWM corner rounding,
+  gracefully square on older Windows), the risk label is a pill, and
+  spacing is roomier. Approval logic, languages/RTL and the lock-free
+  paint handlers are unchanged.
+
+### Changed
+
+- **Legacy relay tokens are deprecated but keep working**: on the
+  Cloudflare relay, `POST /api/token` + `/v1/mailbox/...` behave
+  exactly as before (the token response now also carries
+  `deprecated: true`), so already-paired agents and clients keep
+  working with no re-pairing. New setups should use an account API
+  key with its per-key URL instead. The self-hosted Node relay
+  (`relay/relay.mjs`) is unchanged.
+- **Panel relay settings** now say "API key (or legacy token)": the
+  Cloudflare preset help walks through register → create a key →
+  paste its URL and key, the address placeholder shows the
+  `/k/<key-id>` form, and the panel sends the credential as
+  `api_key` (the agent still accepts the old `token` field). The
+  envelope protocol and the agent's stored config field are
+  unchanged, so no re-pairing is needed when switching credentials.
+- **Panel polish**: one corner-radius scale for cards, buttons and
+  pills, softer shadows, and short hover transitions, matching the
+  popup; keyboard focus visibility is preserved.
+- All components (agent, client, relay, Tauri panel, installer) now
+  report version 0.3.1.
+
+### Security
+
+- **Passwords** are stored as salted PBKDF2-HMAC-SHA256
+  (`pbkdf2-sha256$<iterations>$<salt>$<hash>`; 21,000 iterations by
+  default to fit the Workers free-plan CPU budget, raisable via the
+  `PBKDF2_ITERATIONS` secret; older hashes still verify and are
+  re-hashed on next login). Password policy is length only
+  (10–128 characters, counted by code point).
+- **API key secrets are never stored**: the server keeps only
+  `sha256(secret)`. A key works only on its own `/k/<key-id>/` URL
+  (the URL id must match the key id), and keyed mailboxes live in a
+  per-key namespace, so a leaked URL is useless without the key, a
+  leaked key reaches only its own mailboxes, and two keys can never
+  read each other's mailboxes even with the same mailbox id.
+  Revoking a key takes effect within **30 seconds** (per-isolate
+  cache TTL) — fast, but not claimed to be instant.
+- **Sessions** are HMAC-signed cookies (`HttpOnly; Secure;
+  SameSite=Strict`, 7 days); account mutations additionally require a
+  same-origin request, and signature/hash comparisons are
+  constant-time. Login locks an account for 15 minutes after 10
+  failures, unknown emails run the same PBKDF2 work and return the
+  same error (no timing oracle for account existence), and the
+  auth/register/keys/mailbox routes are rate-limited.
+- **What the Worker sees**: with accounts, the relay operator can see
+  your email, key metadata (names, created/last-used/revoked times)
+  and connection metadata (IPs, timing, sizes). It still cannot see
+  envelope contents — commands and outputs stay end-to-end encrypted
+  between the PC and the client. See `docs/SECURITY.fa.md` /
+  `docs/SECURITY.md`.
+
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- **Audit chain verification in the panel**: the History tab can now
+  re-verify the hash-chained audit log (`audit.log` plus the rotated
+  `audit.log.1`) via `POST /api/audit/verify`, reporting how many
+  records checked clean or exactly where the chain breaks.
+- **Agent health endpoint**: `GET /api/health` on the local panel
+  port identifies the agent (`{"app":"musedesk",...}`), and the agent
+  records its actually-bound panel port in
+  `%APPDATA%\MuseDesk\panel-port.txt` next to `ui-token.txt`.
+- **CI workflow** (`.github/workflows/ci.yml`): on branch pushes and
+  pull requests, Linux runs `cargo fmt --check` and
+  `cargo clippy --all-targets` (both non-failing until the
+  pre-existing formatting/clippy drift is cleaned up), `cargo test`,
+  the relay/client `node --test` suite and `tests/e2e.py`; Windows
+  builds the release exe and smoke-tests `MuseDesk.exe --version`.
+- **Cloudflare Workers relay deployment guide**:
+  `docs/DEPLOY-RELAY.fa.md` now covers the Cloudflare Workers relay
+  (wrangler deploy, `RELAY_SECRET`, token site, custom domain, free
+  plan limits) and gives exact steps for the Deepnote preset.
+
+### Changed
+
+- **Temporary trust is capped at 24 hours** (was 7 days): enforced in
+  the panel UI and authoritatively in the agent (`/api/trust` rejects
+  windows over 1440 minutes; extend buttons stop at the cap).
+  Durations over 8 hours show a stronger fa/en warning in the trust
+  dialog before enabling.
+- **Tauri panel app finds the real panel port**: it reads
+  `panel-port.txt` (falling back to 8765) and health-validates the
+  agent's `/api/health` identity response before navigating, so it
+  works when the agent had to move off port 8765 and never sends the
+  panel token to some other local HTTP server holding the port.
+
+### Security
+
+- **Signed-release verification**: auto-update now verifies
+  minisign/signify Ed25519 signatures (`SHA256SUMS.txt.sig` and the
+  zip `.sig`) against a public key pinned in the agent, instead of
+  refusing signed releases. Until the maintainer pins the real key,
+  signed releases fail closed; unsigned releases keep the SHA-256
+  flow with an explicit warning. Release tags are strictly validated
+  before staging (no script injection via tag names).
+- **Windows app manifest**: PerMonitorV2 DPI awareness and UTF-8
+  code page embedded in the exe.
+- `notify.send` notifications carry a fixed `[Muse — <client>]`
+  sender label with length caps (no system-notification spoofing).
+- Synthetic input is blocked while any confirm-class command is in
+  flight, closing the approval-click race.
+
+### Fixed
+
+- Terminal sessions are swept when expired or idle over 30 minutes
+  (no orphan shells); `terminal.write` audit records a hash and
+  truncated preview of typed input.
+- Log rotation works repeatedly on Windows (`audit.log`, `agent.log`).
+- Lost relay responses are retried from a queue (`response-lost`
+  audited after exhaustion), `pair_accept` retries, and duplicate
+  request ids return the cached response instead of re-executing.
+- A panicking command no longer kills the agent (`panic="unwind"` +
+  `catch_unwind` + poison-tolerant locks); client loops always
+  unregister themselves; tray quit is graceful (denies pending,
+  audits, saves).
+- Client state lock is no longer stolen from a live long call
+  (960s stale threshold + pid/heartbeat); relay long-poll
+  missed-wakeup double-check in both relays.
+- `process.kill` cannot kill the panel/popup/agent children; shell
+  responses flag truncated output; seq/cursor persistence is
+  lightweight and config saves are debounced.
+- Release zip `SHA256SUMS.txt` now covers **both** `MuseDesk.exe`
+  and `MuseDeskPanel.exe` (release workflow and `scripts/package.sh`).
+- `release.yml` manual `workflow_dispatch` runs no longer attach
+  assets to a hardcoded `v0.2.0` release; they only upload a workflow
+  artifact. Assets attach to a GitHub release only on tag builds.
+- `tauri-windows.yml` no longer skips tag builds when the tagged
+  commit did not touch `tauri/` (the `paths:` filter applied to tags
+  too); tags and manual runs always build, branch pushes build only
+  when `tauri/` changed.
+- Panel relay settings: the address placeholder is now
+  `https://relay.example.com` (the relay protocol is HTTPS long-poll,
+  not `wss://`); the Cloudflare preset is restored from
+  `localStorage` like the other presets; and the token help text now
+  honestly states the token is stored in the agent config on the
+  device, DPAPI-protected on Windows (empty field keeps the current
+  token).
+
 ## [0.2.0] - 2026-12-29
 
 ### Added
@@ -15,22 +184,6 @@ and the project uses [Semantic Versioning](https://semver.org/).
   (portable; run `MuseDesk.exe` directly or double-click
   `Install.cmd` inside to install anytime). The auto-updater
   prefers the Live zip and still accepts the old zip name.
-
-### Fixed
-
-- **Popup companion freeze/blank text on Windows**: the popup held
-  its state lock across Win32 calls that synchronously re-entered its
-  window procedure (deadlock), and the tray toggle blocked on it.
-  Paint handlers are now lock-free, toggling uses PostMessage, and
-  controls are dark-themed owner-drawn with Segoe UI Persian text.
-- **Panel opens in the Tauri app**: the agent now prefers
-  `MuseDeskPanel.exe` next to it / in the install folder (panel URL
-  passed via environment, never logged); the browser is only a
-  fallback. Installer shortcuts point at the panel app when present.
-- **One icon everywhere**: panel header, favicon, Tauri app, tray,
-  popup and exe all use the exact created `assets/icon.png`.
-
-### Added
 
 - **Always-on-top popup companion**: a small native Win32 window that
   stays on screen showing Muse's latest activity, trust status with
@@ -99,6 +252,20 @@ and the project uses [Semantic Versioning](https://semver.org/).
   `2BDeskFiles` folder is left untouched.
 - Installer gained an `-Update` switch for the auto-updater: no
   prompts, configuration preserved, app restarted afterwards.
+
+### Fixed
+
+- **Popup companion freeze/blank text on Windows**: the popup held
+  its state lock across Win32 calls that synchronously re-entered its
+  window procedure (deadlock), and the tray toggle blocked on it.
+  Paint handlers are now lock-free, toggling uses PostMessage, and
+  controls are dark-themed owner-drawn with Segoe UI Persian text.
+- **Panel opens in the Tauri app**: the agent now prefers
+  `MuseDeskPanel.exe` next to it / in the install folder (panel URL
+  passed via environment, never logged); the browser is only a
+  fallback. Installer shortcuts point at the panel app when present.
+- **One icon everywhere**: panel header, favicon, Tauri app, tray,
+  popup and exe all use the exact created `assets/icon.png`.
 
 ### Security
 

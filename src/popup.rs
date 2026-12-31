@@ -155,6 +155,32 @@ pub fn decide(shared: &Arc<Shared>, id: &str, kind: &str, feedback: &str) -> boo
     shared.resolve_pending(id, outcome)
 }
 
+/// Lighten a COLORREF (0x00BBGGRR) by ~8% per channel (hover state).
+/// Pure so it is unit-testable on Linux; used by the Windows painter.
+#[cfg(any(windows, test))]
+pub fn lighten_color(color: u32) -> u32 {
+    let mut out = 0u32;
+    for shift in [0, 8, 16] {
+        let c = (color >> shift) & 0xff;
+        let c = (c + (255 - c) * 8 / 100).min(255);
+        out |= c << shift;
+    }
+    out
+}
+
+/// Risk pill palette: (text color, tinted pill background) per score
+/// band. Text colors are the ones the popup already used; backgrounds
+/// are the same hues blended dark over the card color.
+#[cfg(any(windows, test))]
+pub fn risk_colors(score: u32) -> (u32, u32) {
+    match score {
+        0..=24 => (0x006A_E03F, 0x001C_2E1E),   // green
+        25..=49 => (0x0032_A8E0, 0x0016_2A33),  // amber
+        50..=74 => (0x002E_7AE0, 0x0016_2533),  // orange
+        _ => (0x003E_48E0, 0x001C_1E33),        // red
+    }
+}
+
 #[cfg(not(windows))]
 pub fn start(_shared: Arc<Shared>) {}
 
@@ -166,7 +192,7 @@ pub use win::{start, toggle};
 
 #[cfg(windows)]
 mod win {
-    use super::{decide, format_remaining, snapshot, texts};
+    use super::{decide, format_remaining, lighten_color, risk_colors, snapshot, texts};
     use crate::state::{Shared, Tier};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -198,13 +224,25 @@ mod win {
         fn LoadCursorW(instance: *mut c_void, name: *const u16) -> *mut c_void;
         fn SendMessageW(h: Hwnd, msg: u32, w: usize, l: isize) -> isize;
         fn EnableWindow(h: Hwnd, enable: i32) -> i32;
-        fn IsWindowEnabled(h: Hwnd) -> i32;
         fn InvalidateRect(h: Hwnd, rect: *const c_void, erase: i32) -> i32;
         fn FlashWindow(h: Hwnd, invert: i32) -> i32;
         fn GetWindowRect(h: Hwnd, rect: *mut [i32; 4]) -> i32;
         fn FillRect(dc: *mut c_void, rect: *const [i32; 4], brush: *mut c_void) -> i32;
         fn DrawTextW(dc: *mut c_void, text: *const u16, len: i32, rect: *mut [i32; 4], format: u32) -> i32;
-        fn FrameRect(dc: *mut c_void, rect: *const [i32; 4], brush: *mut c_void) -> i32;
+        fn BeginPaint(h: Hwnd, ps: *mut c_void) -> *mut c_void;
+        fn EndPaint(h: Hwnd, ps: *const c_void) -> i32;
+        fn SetWindowRgn(h: Hwnd, rgn: *mut c_void, redraw: i32) -> i32;
+        fn GetWindowLongPtrW(h: Hwnd, index: i32) -> isize;
+        fn SetWindowLongPtrW(h: Hwnd, index: i32, value: isize) -> isize;
+        fn CallWindowProcW(proc_: isize, h: Hwnd, msg: u32, w: usize, l: isize) -> isize;
+        fn GetDlgCtrlID(h: Hwnd) -> i32;
+        fn TrackMouseEvent(ev: *mut TrackMouseEvent) -> i32;
+    }
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        // HRESULT; fails on pre-Win11, caller ignores and falls back.
+        fn DwmSetWindowAttribute(h: Hwnd, attr: u32, value: *const c_void, size: u32) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -224,6 +262,18 @@ mod win {
         fn SetBkColor(dc: *mut c_void, color: u32) -> u32;
         fn SetBkMode(dc: *mut c_void, mode: i32) -> i32;
         fn SelectObject(dc: *mut c_void, obj: *mut c_void) -> *mut c_void;
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> *mut c_void;
+        fn FillRgn(dc: *mut c_void, rgn: *mut c_void, brush: *mut c_void) -> i32;
+        fn FrameRgn(dc: *mut c_void, rgn: *mut c_void, brush: *mut c_void, w: i32, h: i32) -> i32;
+        fn DeleteObject(obj: *mut c_void) -> i32;
+    }
+
+    #[repr(C)]
+    struct TrackMouseEvent {
+        cb_size: u32,
+        flags: u32,
+        hwnd_track: Hwnd,
+        hover_time: u32,
     }
 
     #[repr(C)]
@@ -269,6 +319,14 @@ mod win {
 
     const WM_DESTROY: u32 = 0x0002;
     const WM_CLOSE: u32 = 0x0010;
+    const WM_PAINT: u32 = 0x000F;
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    const TME_LEAVE: u32 = 0x0000_0002;
+    const GWLP_WNDPROC: i32 = -4;
+    const DWMWA_WINDOW_CORNER_ATTRIBUTE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
     const WM_TIMER: u32 = 0x0113;
     const WM_COMMAND: u32 = 0x0111;
     const WM_DRAWITEM: u32 = 0x002B;
@@ -303,8 +361,10 @@ mod win {
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_SHOWWINDOW: u32 = 0x0040;
     const HTCAPTION: isize = 2;
+    const SW_SHOW: i32 = 5;
     const ODS_DISABLED: u32 = 0x0004;
     const ODS_SELECTED: u32 = 0x0001;
+    const ODS_FOCUS: u32 = 0x0010;
     const DT_CENTER: u32 = 0x0001;
     const DT_VCENTER: u32 = 0x0004;
     const DT_SINGLELINE: u32 = 0x0020;
@@ -318,7 +378,38 @@ mod win {
     const ID_MINIMIZE: usize = 106;
 
     const W: i32 = 390;
-    const H: i32 = 356;
+    // Taller than the old 356: 16px padding + 12px row gaps (spec 2.2.5)
+    // do not fit the summary/activity/edit rows in 356px.
+    const H: i32 = 408;
+    const PAD: i32 = 16;
+    const GAP: i32 = 12;
+    const INNER_W: i32 = W - 2 * PAD;
+    // Row layout, top to bottom (y, height). Card rows are painted by
+    // the parent as rounded rects; the child control sits inset inside
+    // with a matching background so its square corners blend in.
+    const TITLE_Y: i32 = 10;
+    const TITLE_H: i32 = 24;
+    const MIN_W: i32 = 34;
+    // Drag strip: title row plus the gap below it, minus minimize.
+    const TITLE_STRIP_H: i32 = TITLE_Y + TITLE_H + 6;
+    const STATUS_Y: i32 = TITLE_Y + TITLE_H + GAP; // 46
+    const STATUS_H: i32 = 22;
+    const SUMMARY_Y: i32 = STATUS_Y + STATUS_H + GAP; // 80
+    const SUMMARY_H: i32 = 80;
+    const RISK_Y: i32 = SUMMARY_Y + SUMMARY_H + GAP; // 172
+    const RISK_H: i32 = 28;
+    const ACTIVITY_Y: i32 = RISK_Y + RISK_H + GAP; // 212
+    const ACTIVITY_H: i32 = 44;
+    const EDIT_Y: i32 = ACTIVITY_Y + ACTIVITY_H + GAP; // 268
+    const EDIT_H: i32 = 40;
+    const BUTTONS_Y: i32 = EDIT_Y + EDIT_H + GAP; // 320
+    const BUTTONS_H: i32 = 32;
+    const STOP_Y: i32 = BUTTONS_Y + BUTTONS_H + GAP; // 364
+    const STOP_H: i32 = 28; // ends 392, + PAD = H
+    // Corner radii: buttons 10, cards 14, edit 12, risk pill = half height.
+    const RADIUS_BUTTON: i32 = 10;
+    const RADIUS_CARD: i32 = 14;
+    const RADIUS_EDIT: i32 = 12;
 
     // COLORREF values are 0x00BBGGRR. Palette matches the panel:
     // charcoal #16130f, card #211d18, accent #c75b26, cream #f3ead9.
@@ -358,10 +449,29 @@ mod win {
     static CONTROLS: OnceLock<Controls> = OnceLock::new();
     static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
     static RISK_HWND: AtomicIsize = AtomicIsize::new(0);
+    static SUMMARY_HWND: AtomicIsize = AtomicIsize::new(0);
+    static ACTIVITY_HWND: AtomicIsize = AtomicIsize::new(0);
+    static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
     static RISK_SCORE: AtomicU32 = AtomicU32::new(0);
+    static RISK_VISIBLE: AtomicBool = AtomicBool::new(false);
+    // Button id under the mouse (0 = none), for the hover state.
+    static HOVER_ID: AtomicIsize = AtomicIsize::new(0);
+    // Original BUTTON class proc, saved when subclassing for hover.
+    static ORIG_BUTTON_PROC: AtomicIsize = AtomicIsize::new(0);
+    // Corner radius actually clipping the window (8 = DWM round,
+    // 16 = SetWindowRgn fallback, 0 = square). WM_ERASEBKGND paints
+    // a matching rounded background so corners are never left bare.
+    static WINDOW_RADIUS: AtomicU32 = AtomicU32::new(0);
     static BRUSH_BG: AtomicIsize = AtomicIsize::new(0);
     static BRUSH_CARD: AtomicIsize = AtomicIsize::new(0);
     static BRUSH_BORDER: AtomicIsize = AtomicIsize::new(0);
+    static BRUSH_MUTED: AtomicIsize = AtomicIsize::new(0);
+    static BRUSH_RISK: [AtomicIsize; 4] = [
+        AtomicIsize::new(0),
+        AtomicIsize::new(0),
+        AtomicIsize::new(0),
+        AtomicIsize::new(0),
+    ];
     static FONT: AtomicIsize = AtomicIsize::new(0);
     static IS_FA: AtomicBool = AtomicBool::new(true);
 
@@ -376,6 +486,36 @@ mod win {
             slot.store(b, Ordering::SeqCst);
         }
         b
+    }
+
+    /// Cached tinted brush for the risk pill background of a score band.
+    fn risk_brush(score: u32) -> isize {
+        let band = match score {
+            0..=24 => 0,
+            25..=49 => 1,
+            50..=74 => 2,
+            _ => 3,
+        };
+        brush(&BRUSH_RISK[band], risk_colors(score).1)
+    }
+
+    /// Fill (and optionally 1px-frame) a rounded rect. Lock-free:
+    /// atomics + GDI only, safe from paint handlers. `rect` is
+    /// [left, top, right, bottom]; CreateRoundRectRgn takes the
+    /// ellipse size, i.e. twice the corner radius.
+    unsafe fn fill_rounded(dc: *mut c_void, rect: [i32; 4], radius: i32, fill: isize, frame: isize) {
+        let rgn = CreateRoundRectRgn(
+            rect[0], rect[1], rect[2], rect[3], radius * 2, radius * 2,
+        );
+        if rgn.is_null() {
+            FillRect(dc, &rect, fill as *mut c_void);
+            return;
+        }
+        FillRgn(dc, rgn, fill as *mut c_void);
+        if frame != 0 {
+            FrameRgn(dc, rgn, frame as *mut c_void, 1, 1);
+        }
+        DeleteObject(rgn);
     }
 
     pub fn start(shared: Arc<Shared>) {
@@ -521,6 +661,8 @@ mod win {
             guard.last_rendered = rendered;
         }
         // No locks held from here on.
+        RISK_VISIBLE.store(snap.pending_id.is_some(), Ordering::SeqCst);
+        ShowWindow(c.risk as Hwnd, if snap.pending_id.is_some() { SW_SHOW } else { SW_HIDE });
         set_text(c.title, t.title);
         set_text(c.status, &status);
         set_text(c.summary, &summary);
@@ -591,10 +733,12 @@ mod win {
     }
 
     unsafe fn draw_button(item: &DrawItemStruct) {
+        // Lock-free: atomics only (see refresh comment).
         let id = item.ctl_id as usize;
         let disabled = item.item_state & ODS_DISABLED != 0;
         let pressed = item.item_state & ODS_SELECTED != 0;
-        let bg = if disabled {
+        let hovered = !disabled && !pressed && HOVER_ID.load(Ordering::SeqCst) == id as isize;
+        let mut bg = if disabled {
             COL_CARD
         } else if pressed {
             COL_CARD2
@@ -605,9 +749,33 @@ mod win {
                 _ => COL_CARD2,
             }
         };
+        if hovered {
+            bg = lighten_color(bg);
+        }
+        // Corners outside the rounded shape show the window background.
+        FillRect(item.dc, &item.rect, brush(&BRUSH_BG, COL_BG) as *mut c_void);
+        let height = item.rect[3] - item.rect[1];
+        let radius = RADIUS_BUTTON.min(height / 2);
         let brush_bg = CreateSolidBrush(bg);
-        FillRect(item.dc, &item.rect, brush_bg);
-        FrameRect(item.dc, &item.rect, brush(&BRUSH_BORDER, COL_BORDER) as *mut c_void);
+        fill_rounded(
+            item.dc, item.rect, radius, brush_bg as isize,
+            brush(&BRUSH_BORDER, COL_BORDER),
+        );
+        DeleteObject(brush_bg);
+        if item.item_state & ODS_FOCUS != 0 && !disabled {
+            let inset = [
+                item.rect[0] + 3, item.rect[1] + 3,
+                item.rect[2] - 3, item.rect[3] - 3,
+            ];
+            let rgn = CreateRoundRectRgn(
+                inset[0], inset[1], inset[2], inset[3],
+                (radius - 3).max(1) * 2, (radius - 3).max(1) * 2,
+            );
+            if !rgn.is_null() {
+                FrameRgn(item.dc, rgn, brush(&BRUSH_MUTED, COL_MUTED) as *mut c_void, 1, 1);
+                DeleteObject(rgn);
+            }
+        }
         let font = FONT.load(Ordering::SeqCst);
         if font != 0 {
             SelectObject(item.dc, font as *mut c_void);
@@ -621,6 +789,59 @@ mod win {
             item.dc, text_w.as_ptr(), -1, &mut rect,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
+    }
+
+    /// Button subclass proc: tracks hover (atomics only, no locks) and
+    /// forwards everything to the original BUTTON proc.
+    extern "system" fn button_subclass_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
+        unsafe {
+            match msg {
+                WM_MOUSEMOVE => {
+                    let id = GetDlgCtrlID(hwnd) as isize;
+                    if HOVER_ID.swap(id, Ordering::SeqCst) != id {
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                    let mut ev = TrackMouseEvent {
+                        cb_size: std::mem::size_of::<TrackMouseEvent>() as u32,
+                        flags: TME_LEAVE,
+                        hwnd_track: hwnd,
+                        hover_time: 0,
+                    };
+                    TrackMouseEvent(&mut ev);
+                }
+                WM_MOUSELEAVE => {
+                    let id = GetDlgCtrlID(hwnd) as isize;
+                    if HOVER_ID
+                        .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                }
+                _ => {}
+            }
+            CallWindowProcW(ORIG_BUTTON_PROC.load(Ordering::SeqCst), hwnd, msg, wparam, lparam)
+        }
+    }
+
+    /// Paint the rounded cards / risk pill behind the inset children.
+    /// WS_CLIPCHILDREN clips the parent out of each child rect, so this
+    /// paints the ring around each child; the child fills its own rect
+    /// with the same color (WM_CTLCOLOR*), giving a rounded card.
+    /// Lock-free: atomics only.
+    unsafe fn paint_cards(dc: *mut c_void) {
+        let card = brush(&BRUSH_CARD, COL_CARD);
+        let border = brush(&BRUSH_BORDER, COL_BORDER);
+        fill_rounded(dc, [PAD, SUMMARY_Y, W - PAD, SUMMARY_Y + SUMMARY_H], RADIUS_CARD, card, border);
+        fill_rounded(dc, [PAD, ACTIVITY_Y, W - PAD, ACTIVITY_Y + ACTIVITY_H], RADIUS_CARD, card, border);
+        fill_rounded(dc, [PAD, EDIT_Y, W - PAD, EDIT_Y + EDIT_H], RADIUS_EDIT, card, border);
+        let pill = [PAD, RISK_Y, W - PAD, RISK_Y + RISK_H];
+        if RISK_VISIBLE.load(Ordering::SeqCst) {
+            let score = RISK_SCORE.load(Ordering::SeqCst);
+            fill_rounded(dc, pill, RISK_H / 2, risk_brush(score), border);
+        } else {
+            FillRect(dc, &pill, brush(&BRUSH_BG, COL_BG) as *mut c_void);
+        }
     }
 
     extern "system" fn popup_wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -652,13 +873,45 @@ mod win {
                     }
                     0
                 }
+                WM_ERASEBKGND => {
+                    // Lock-free: atomics only. Rounded background matching
+                    // the radius that actually clips the window (DWM on
+                    // Win11, window region on older Windows, square if
+                    // both failed) so no square corner is ever painted.
+                    let dc = wparam as *mut c_void;
+                    // Paint slightly squarer than the clip radius: the
+                    // excess is clipped away, while painting rounder
+                    // than the clip would leave a bare ring.
+                    let radius = (WINDOW_RADIUS.load(Ordering::SeqCst) as i32 - 2).max(0);
+                    if radius > 0 {
+                        fill_rounded(
+                            dc, [0, 0, W, H], radius,
+                            brush(&BRUSH_BG, COL_BG), 0,
+                        );
+                    } else {
+                        FillRect(dc, &[0, 0, W, H], brush(&BRUSH_BG, COL_BG) as *mut c_void);
+                    }
+                    1
+                }
+                WM_PAINT => {
+                    // Lock-free: atomics only.
+                    let mut ps = [0usize; 9]; // PAINTSTRUCT (72 bytes on x64)
+                    let dc = BeginPaint(hwnd, ps.as_mut_ptr() as *mut c_void);
+                    if !dc.is_null() {
+                        paint_cards(dc);
+                    }
+                    EndPaint(hwnd, ps.as_ptr() as *const c_void);
+                    0
+                }
                 WM_NCHITTEST => {
                     let sx = (lparam & 0xffff) as i16 as i32;
                     let sy = ((lparam >> 16) & 0xffff) as i16 as i32;
                     let mut rect = [0i32; 4];
+                    // Title strip is the drag area, except the minimize
+                    // button at its end (x >= W - PAD - MIN_W).
                     if GetWindowRect(hwnd, &mut rect) != 0
-                        && sy - rect[1] < 34
-                        && sx - rect[0] < W - 56
+                        && (0..TITLE_STRIP_H).contains(&(sy - rect[1]))
+                        && (0..W - PAD - MIN_W - 8).contains(&(sx - rect[0]))
                     {
                         return HTCAPTION;
                     }
@@ -666,21 +919,35 @@ mod win {
                 }
                 WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN => {
                     // Lock-free: atomics only (see refresh comment).
+                    // Card/pill children return the card/pill brush so
+                    // their square rect blends into the rounded shape
+                    // the parent paints around them.
                     let dc = wparam as *mut c_void;
-                    SetBkMode(dc, 1); // TRANSPARENT
-                    SetBkColor(dc, COL_CARD);
                     if lparam == RISK_HWND.load(Ordering::SeqCst) {
-                        let color = match RISK_SCORE.load(Ordering::SeqCst) {
-                            0..=24 => 0x006A_E03F,   // green #3fe06a-ish
-                            25..=49 => 0x0032_A8E0,  // amber
-                            50..=74 => 0x002E_7AE0,  // orange
-                            _ => 0x003E_48E0,        // red
-                        };
-                        SetTextColor(dc, color);
-                    } else {
+                        let score = RISK_SCORE.load(Ordering::SeqCst);
+                        let (text, tint) = risk_colors(score);
+                        SetBkMode(dc, 1); // TRANSPARENT
+                        SetBkColor(dc, tint);
+                        SetTextColor(dc, text);
+                        risk_brush(score)
+                    } else if lparam == SUMMARY_HWND.load(Ordering::SeqCst)
+                        || lparam == ACTIVITY_HWND.load(Ordering::SeqCst)
+                    {
+                        SetBkMode(dc, 1); // TRANSPARENT
+                        SetBkColor(dc, COL_CARD);
                         SetTextColor(dc, COL_TEXT);
+                        brush(&BRUSH_CARD, COL_CARD)
+                    } else if lparam == EDIT_HWND.load(Ordering::SeqCst) {
+                        SetBkMode(dc, 2); // OPAQUE: edit must erase typed text
+                        SetBkColor(dc, COL_CARD);
+                        SetTextColor(dc, COL_TEXT);
+                        brush(&BRUSH_CARD, COL_CARD)
+                    } else {
+                        SetBkMode(dc, 1); // TRANSPARENT
+                        SetBkColor(dc, COL_BG);
+                        SetTextColor(dc, COL_TEXT);
+                        brush(&BRUSH_BG, COL_BG)
                     }
-                    brush(&BRUSH_BG, COL_BG)
                 }
                 WM_CLOSE => {
                     ShowWindow(hwnd, SW_HIDE);
@@ -727,6 +994,26 @@ mod win {
             return;
         }
         POPUP_HWND.store(hwnd as isize, Ordering::SeqCst);
+        // Rounded window corners. Win11: DWM corner attribute (failure
+        // is ignored). Older Windows: a rounded window region — the
+        // window is fixed-size and children are inset by PAD, so the
+        // region does not clip any control.
+        let corner = DWMWCP_ROUND;
+        let hr = DwmSetWindowAttribute(
+            hwnd, DWMWA_WINDOW_CORNER_ATTRIBUTE,
+            &corner as *const u32 as *const c_void, 4,
+        );
+        if hr == 0 {
+            WINDOW_RADIUS.store(8, Ordering::SeqCst);
+        } else {
+            let rgn = CreateRoundRectRgn(0, 0, W + 1, H + 1, 32, 32);
+            if !rgn.is_null() && SetWindowRgn(hwnd, rgn, 1) != 0 {
+                // The system owns the region now; do not delete it.
+                WINDOW_RADIUS.store(16, Ordering::SeqCst);
+            } else if !rgn.is_null() {
+                DeleteObject(rgn);
+            }
+        }
 
         // Segoe UI ships with Windows and covers Persian/Arabic script;
         // DEFAULT_CHARSET (1) + ClearType quality (5).
@@ -737,24 +1024,46 @@ mod win {
 
         let fa = IS_FA.load(Ordering::SeqCst);
         let align = if fa { SS_RIGHT } else { SS_LEFT };
+        // Card/pill children are inset inside the rounded rect the
+        // parent paints (see paint_cards); text keeps 12px side padding.
         let controls = Controls {
-            title: make_child(hwnd, "STATIC", "Muse Desk", align, 14, 8, 240, 24, 0, font_bold),
-            minimize: make_child(hwnd, "BUTTON", "—", BS_OWNERDRAW | WS_TABSTOP, W - 48, 8, 34, 24, ID_MINIMIZE, font),
-            status: make_child(hwnd, "STATIC", "", align | SS_EDITCONTROL, 14, 36, W - 28, 24, 0, font),
-            summary: make_child(hwnd, "STATIC", "", align | SS_EDITCONTROL, 14, 64, W - 28, 92, 0, font),
-            risk: make_child(hwnd, "STATIC", "", align, 14, 160, W - 28, 24, 0, font_bold),
-            activity: make_child(hwnd, "STATIC", "", align | SS_EDITCONTROL, 14, 188, W - 28, 44, 0, font),
+            title: make_child(hwnd, "STATIC", "Muse Desk", align, PAD, TITLE_Y, 260, TITLE_H, 0, font_bold),
+            minimize: make_child(hwnd, "BUTTON", "—", BS_OWNERDRAW | WS_TABSTOP, W - PAD - MIN_W, TITLE_Y, MIN_W, TITLE_H, ID_MINIMIZE, font),
+            status: make_child(hwnd, "STATIC", "", align | SS_EDITCONTROL, PAD, STATUS_Y, INNER_W, STATUS_H, 0, font),
+            summary: make_child(hwnd, "STATIC", "", align | SS_EDITCONTROL, PAD + 12, SUMMARY_Y + 8, INNER_W - 24, SUMMARY_H - 16, 0, font),
+            risk: make_child(hwnd, "STATIC", "", align, PAD + 12, RISK_Y + 2, INNER_W - 24, RISK_H - 4, 0, font_bold),
+            activity: make_child(hwnd, "STATIC", "", align | SS_EDITCONTROL, PAD + 12, ACTIVITY_Y + 6, INNER_W - 24, ACTIVITY_H - 12, 0, font),
+            // No WS_BORDER: the parent paints the rounded edit card.
             edit: make_child(
-                hwnd, "EDIT", "", WS_BORDER | ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP,
-                14, 238, W - 28, 36, 0, font,
+                hwnd, "EDIT", "", ES_MULTILINE | ES_AUTOVSCROLL | WS_TABSTOP,
+                PAD + 10, EDIT_Y + 6, INNER_W - 20, EDIT_H - 12, 0, font,
             ),
-            approve: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, 14, 282, 84, 32, ID_APPROVE, font),
-            deny: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, 106, 282, 84, 32, ID_DENY, font),
-            correction: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, 198, 282, 104, 32, ID_CORRECTION, font),
-            send: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, 310, 282, 66, 32, ID_SEND, font),
-            stop: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, 14, 320, 170, 26, ID_STOP, font),
+            approve: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, PAD, BUTTONS_Y, 72, BUTTONS_H, ID_APPROVE, font),
+            deny: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, PAD + 80, BUTTONS_Y, 72, BUTTONS_H, ID_DENY, font),
+            correction: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, PAD + 160, BUTTONS_Y, 116, BUTTONS_H, ID_CORRECTION, font),
+            send: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, PAD + 284, BUTTONS_Y, 74, BUTTONS_H, ID_SEND, font),
+            stop: make_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, PAD, STOP_Y, 180, STOP_H, ID_STOP, font),
         };
+        ShowWindow(controls.risk as Hwnd, SW_HIDE); // until a pending approval
         RISK_HWND.store(controls.risk, Ordering::SeqCst);
+        SUMMARY_HWND.store(controls.summary, Ordering::SeqCst);
+        ACTIVITY_HWND.store(controls.activity, Ordering::SeqCst);
+        EDIT_HWND.store(controls.edit, Ordering::SeqCst);
+        // Subclass buttons for hover tracking. All share the BUTTON
+        // class proc; save it once from the first button.
+        for btn in [
+            controls.approve, controls.deny, controls.correction,
+            controls.send, controls.stop, controls.minimize,
+        ] {
+            if btn == 0 {
+                continue;
+            }
+            let orig = GetWindowLongPtrW(btn as Hwnd, GWLP_WNDPROC);
+            if ORIG_BUTTON_PROC.load(Ordering::SeqCst) == 0 {
+                ORIG_BUTTON_PROC.store(orig, Ordering::SeqCst);
+            }
+            SetWindowLongPtrW(btn as Hwnd, GWLP_WNDPROC, button_subclass_proc as *const () as isize);
+        }
         let _ = CONTROLS.set(controls);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(hwnd, 1, 700, std::ptr::null_mut());
@@ -781,6 +1090,23 @@ mod tests {
         assert_eq!(format_remaining(45_000), "45s");
         assert_eq!(format_remaining(12 * 60_000 + 30_000), "12m 30s");
         assert_eq!(format_remaining(3 * 3600_000 + 5 * 60_000), "3h 05m");
+    }
+
+    #[test]
+    fn lighten_brightens_each_channel() {
+        assert_eq!(lighten_color(0x0000_0000), 0x0014_1414); // +8% of 255
+        assert_eq!(lighten_color(0x00FF_FFFF), 0x00FF_FFFF); // capped
+        let accent = lighten_color(0x0026_5BC7); // COL_ACCENT
+        assert!(accent & 0xff > 0xc7 && (accent >> 16) & 0xff > 0x26);
+    }
+
+    #[test]
+    fn risk_bands() {
+        assert_eq!(risk_colors(0).0, risk_colors(24).0);
+        assert_ne!(risk_colors(24).0, risk_colors(25).0);
+        assert_ne!(risk_colors(49).0, risk_colors(50).0);
+        assert_ne!(risk_colors(74).0, risk_colors(75).0);
+        assert_eq!(risk_colors(100).0, 0x003E_48E0); // red text unchanged
     }
 
     #[test]

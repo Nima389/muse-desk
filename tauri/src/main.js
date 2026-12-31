@@ -6,7 +6,7 @@ const retryEl = document.getElementById("retry");
 
 async function openPanel() {
   retryEl.hidden = true;
-  statusEl.textContent = "Looking for the Muse Desk agent on 127.0.0.1:8765...";
+  statusEl.textContent = "Looking for the Muse Desk agent on this computer...";
   try {
     const invoke = window.__TAURI__.core.invoke;
     await invoke("open_panel");

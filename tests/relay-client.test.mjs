@@ -14,7 +14,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { createRelayServer, MAX_BODY_BYTES } from '../relay/relay.mjs';
+import { createRelayServer, MAX_BODY_BYTES, waitWithRecheck } from '../relay/relay.mjs';
 import {
   base32Encode,
   base32Decode,
@@ -29,7 +29,20 @@ import {
   postEnvelope,
   pollOnce,
   pollWaitCapSeconds,
+  isDeepnoteRelay,
   isTransientRelayError,
+  withStateLock,
+  stateLockIsStale,
+  parseStateLock,
+  isPidAlive,
+  normalizeCommandId,
+  normalizeRelay,
+  whoamiSummary,
+  credentialType,
+  withSession,
+  callMethod,
+  MAX_CALL_TIMEOUT_SEC,
+  STATE_LOCK_STALE_MS,
   pair,
   uploadFile,
   downloadFile,
@@ -228,7 +241,7 @@ test('relay: healthz, token auth, size cap, mailbox roundtrip, long-poll', async
   assert.deepEqual(await res.json(), {
     ok: true,
     service: 'musedesk-relay',
-    version: '0.2.0',
+    version: '0.3.1',
   });
 
   // Mailbox routes require the token.
@@ -489,11 +502,11 @@ class FakeAgent {
     );
   }
 
-  async sendResponse(command, ok, payload, seqOverride, viaV2 = false) {
+  async sendResponse(command, ok, payload, seqOverride, viaV2 = false, extra = {}) {
     const seq = seqOverride ?? ++this.seqOut;
     const msg = ok
-      ? { type: 'response', id: command.id, seq, ok: true, result: payload }
-      : { type: 'response', id: command.id, seq, ok: false, error: payload };
+      ? { type: 'response', id: command.id, seq, ok: true, result: payload, ...extra }
+      : { type: 'response', id: command.id, seq, ok: false, error: payload, ...extra };
     const envelope =
       this.v2 && viaV2
         ? encryptEnvelope(this.keyForV2('a2c', seq), V2_A2C_AAD, msg, {
@@ -543,6 +556,15 @@ class FakeAgent {
       }
       case 'fail.test':
         return respond(false, { code: 'boom', message: 'it broke' });
+      case 'cached.test':
+        // Agent-side dedup: cached response to a duplicate command id,
+        // under a fresh response seq, flagged duplicate/cached.
+        return this.sendResponse(command, true, { cached_result: true }, undefined, viaV2, {
+          duplicate: true,
+          cached: true,
+        });
+      case 'never.test':
+        return undefined; // executes (maybe) but never responds: client timeout
       case 'correction.test':
         return respond(false, {
           code: 'correction_requested',
@@ -711,7 +733,7 @@ test('end to end: CLI pair, call, shell, status, stale-seq rejection, whoami', a
   assert.equal(whoami.seq_out, 10);
   assert.equal(whoami.seq_in, 10);
   assert.equal(whoami.last_protocol, 1); // v1 agent: hello fell back
-  assert.equal(whoami.client_version, '0.2.0');
+  assert.equal(whoami.client_version, '0.3.1');
 
   assert.equal(agent.error, null);
 });
@@ -786,6 +808,99 @@ test('client: plaintext relay on the internet and seq/nonce mismatch rejected', 
     () => decryptEnvelope(key, A2C_AAD, { ...envelope, seq: 999 }, { sessionSeqNonce: true }),
     /nonce does not match seq/,
   );
+});
+
+
+test('normalizeRelay: path URLs (API-key /k/<id>) preserved, junk rejected', () => {
+  const keyId = 'a'.repeat(32);
+  // Dedicated API-key URL: path kept, mailbox suffix appends cleanly.
+  assert.equal(
+    normalizeRelay(`https://relay.example.com/k/${keyId}`),
+    `https://relay.example.com/k/${keyId}`,
+  );
+  assert.equal(
+    normalizeRelay(`https://relay.example.com/k/${keyId}/`),
+    `https://relay.example.com/k/${keyId}`,
+  );
+  assert.equal(normalizeRelay('https://relay.example.com/'), 'https://relay.example.com');
+  assert.equal(normalizeRelay('https://relay.example.com'), 'https://relay.example.com');
+  assert.equal(
+    normalizeRelay(`http://127.0.0.1:8787/k/${keyId}`),
+    `http://127.0.0.1:8787/k/${keyId}`,
+  );
+  // Path does not weaken the other rules.
+  assert.throws(() => normalizeRelay(`http://relay.example.com/k/${keyId}`), /must be HTTPS/);
+  assert.throws(
+    () => normalizeRelay(`https://user:pass@relay.example.com/k/${keyId}`),
+    /credentials, query or fragment/,
+  );
+  assert.throws(
+    () => normalizeRelay(`https://relay.example.com/k/${keyId}?x=1`),
+    /credentials, query or fragment/,
+  );
+  assert.throws(
+    () => normalizeRelay(`https://relay.example.com/k/${keyId}#frag`),
+    /credentials, query or fragment/,
+  );
+  assert.throws(() => normalizeRelay('ftp://relay.example.com/k/x'), /must be http\(s\)/);
+});
+
+test('whoami: credential type reported, value never leaked', () => {
+  const apiKey = `mdk1.${'a'.repeat(32)}.${'b'.repeat(64)}`;
+  const legacy = `mdr1.${'c'.repeat(32)}.${'d'.repeat(64)}`;
+  assert.equal(credentialType(apiKey), 'api-key');
+  assert.equal(credentialType(legacy), 'token');
+  assert.equal(credentialType('plain-old-token'), 'token');
+  assert.equal(credentialType(undefined), null);
+  assert.equal(credentialType(''), null);
+  const base = {
+    relay: 'https://relay.example.com/k/' + 'a'.repeat(32),
+    client_pub: 'pub',
+    device_pub: 'dev',
+  };
+  const summary = whoamiSummary({ ...base, relay_token: apiKey });
+  assert.equal(summary.credential, 'api-key');
+  assert.ok(!JSON.stringify(summary).includes(apiKey));
+  assert.equal(whoamiSummary({ ...base, relay_token: legacy }).credential, 'token');
+  assert.equal(whoamiSummary(base).credential, null);
+});
+
+test('cli pair --api-key: preferred alias, stored as relay_token, whoami type only', async (t) => {
+  const apiKey = `mdk1.${'a'.repeat(32)}.${'b'.repeat(64)}`;
+  const relay = await startRelay({ token: apiKey });
+  const secret = crypto.randomBytes(16);
+  const agent = new FakeAgent(relay.url, apiKey, secret);
+  agent.start();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'musedesk-apikey-'));
+  const statePath = path.join(tmpDir, 'client.json');
+  t.after(async () => {
+    agent.stop();
+    await relay.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  // Both flags given: --api-key must win over the (wrong) legacy token.
+  let run = await runCli(
+    [
+      'pair',
+      '--relay', relay.url,
+      '--code', base32Encode(secret),
+      '--relay-token', 'wrong-legacy-token',
+      '--api-key', apiKey,
+      '--timeout', '15',
+    ],
+    statePath,
+  );
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).credential, 'api-key');
+  assert.ok(!run.stdout.includes(apiKey));
+  // No state migration: the credential still lives in relay_token.
+  const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  assert.equal(state.relay_token, apiKey);
+  run = await runCli(['whoami'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).credential, 'api-key');
+  assert.ok(!run.stdout.includes(apiKey));
+  assert.equal(agent.error, null);
 });
 
 // ---------------------------------------------------------- v0.2.0 additions
@@ -1159,4 +1274,184 @@ test('deepnote poll cap + transient gateway classification', () => {
   assert.ok(isTransientRelayError(new Error('relay responded 504: <html>')));
   assert.ok(isTransientRelayError(new Error('relay responded 502: bad gateway')));
   assert.ok(!isTransientRelayError(new Error('relay responded 401: unauthorized')));
+});
+
+test('deepnote detection is by hostname suffix, not substring (C5)', () => {
+  // Real Deepnote hosts.
+  assert.equal(isDeepnoteRelay('https://deepnoteproject.com'), true);
+  assert.equal(isDeepnoteRelay('https://bb15.prod-ue1.deepnoteproject.com'), true);
+  assert.equal(isDeepnoteRelay('https://X.DeepNoteProject.COM:443/path'), true);
+  assert.equal(pollWaitCapSeconds('https://bb15.prod-ue1.deepnoteproject.com'), 5);
+  // Lookalikes a substring check would have matched.
+  for (const relay of [
+    'https://evil-deepnoteproject.com',
+    'https://notdeepnoteproject.com',
+    'https://deepnoteproject.com.evil.example',
+    'https://relay.example.com/deepnoteproject.com',
+    'https://relay.example.com/?next=deepnoteproject.com',
+    'https://deepnoteproject.com@evil.example/',
+    'not a url deepnoteproject.com',
+  ]) {
+    assert.equal(isDeepnoteRelay(relay), false, relay);
+    assert.equal(pollWaitCapSeconds(relay), 25, relay);
+  }
+});
+
+test('state lock staleness: threshold exceeds max call, pid liveness (A8)', () => {
+  assert.equal(MAX_CALL_TIMEOUT_SEC, 900);
+  assert.ok(STATE_LOCK_STALE_MS > MAX_CALL_TIMEOUT_SEC * 1000);
+  const now = 10_000_000_000;
+  const alive = () => true;
+  const dead = () => false;
+  const lock = (ageMs, pid = 4242) =>
+    parseStateLock(JSON.stringify({ pid, created_at_ms: now - ageMs, token: 't' }), now - ageMs);
+  // Live holder, fresh heartbeat: never stolen — including at ages that
+  // the old 180s threshold would have stolen from a 900s call.
+  assert.equal(stateLockIsStale(lock(0), { nowMs: now, pidAlive: alive }), false);
+  assert.equal(stateLockIsStale(lock(180_001), { nowMs: now, pidAlive: alive }), false);
+  assert.equal(stateLockIsStale(lock(900_000), { nowMs: now, pidAlive: alive }), false);
+  assert.equal(stateLockIsStale(lock(STATE_LOCK_STALE_MS), { nowMs: now, pidAlive: alive }), false);
+  // Silent past the threshold: stolen even if the pid looks alive
+  // (hung holder / reused pid; a live holder heartbeats the mtime).
+  assert.equal(
+    stateLockIsStale(lock(STATE_LOCK_STALE_MS + 1), { nowMs: now, pidAlive: alive }),
+    true,
+  );
+  // Dead pid: stolen immediately, however fresh.
+  assert.equal(stateLockIsStale(lock(0), { nowMs: now, pidAlive: dead }), true);
+  // Legacy empty lock: mtime only.
+  const legacyFresh = parseStateLock('', now - 1000);
+  const legacyOld = parseStateLock('', now - STATE_LOCK_STALE_MS - 1);
+  assert.equal(legacyFresh.pid, null);
+  assert.equal(stateLockIsStale(legacyFresh, { nowMs: now, pidAlive: dead }), false);
+  assert.equal(stateLockIsStale(legacyOld, { nowMs: now, pidAlive: alive }), true);
+  assert.equal(isPidAlive(process.pid), true);
+  assert.equal(isPidAlive(0), false);
+  assert.equal(isPidAlive(-1), false);
+});
+
+test('state lock: fresh live lock not stolen, stale/dead locks stolen (A8)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'musedesk-lock-'));
+  const statePath = path.join(tmpDir, 'client.json');
+  const lockPath = `${statePath}.lock`;
+  try {
+    // Fresh lock held by a live pid: waiter times out, lock untouched,
+    // fn never runs.
+    const held = JSON.stringify({ pid: process.pid, created_at_ms: Date.now(), token: 'holder' });
+    fs.writeFileSync(lockPath, held);
+    let ran = false;
+    await assert.rejects(
+      withStateLock(statePath, async () => { ran = true; }, { waitMs: 150, pollMs: 10 }),
+      /another musedesk client call is in progress/,
+    );
+    assert.equal(ran, false);
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), held);
+
+    // Same lock, mtime aged past the stale threshold: stolen, fn runs,
+    // and our lock (pid+timestamp+token) is what fn observes.
+    const old = new Date(Date.now() - STATE_LOCK_STALE_MS - 60_000);
+    fs.utimesSync(lockPath, old, old);
+    const observed = await withStateLock(statePath, async () => {
+      const parsed = parseStateLock(fs.readFileSync(lockPath, 'utf8'));
+      assert.equal(parsed.pid, process.pid);
+      assert.ok(parsed.createdAtMs > Date.now() - 60_000);
+      assert.ok(parsed.token && parsed.token !== 'holder');
+      return 'ran';
+    }, { waitMs: 1000, pollMs: 10 });
+    assert.equal(observed, 'ran');
+    assert.equal(fs.existsSync(lockPath), false); // released
+
+    // Fresh lock whose pid is dead: stolen immediately.
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 424242, created_at_ms: Date.now(), token: 'crashed' }),
+    );
+    assert.equal(
+      await withStateLock(statePath, async () => 'ran', {
+        waitMs: 1000,
+        pollMs: 10,
+        pidAlive: () => false,
+      }),
+      'ran',
+    );
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // Release never deletes another holder's lock (stolen + recreated
+    // while fn ran).
+    await withStateLock(statePath, async () => {
+      fs.unlinkSync(lockPath);
+      fs.writeFileSync(
+        lockPath,
+        JSON.stringify({ pid: process.pid, created_at_ms: Date.now(), token: 'other' }),
+      );
+    });
+    assert.equal(parseStateLock(fs.readFileSync(lockPath, 'utf8')).token, 'other');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('relay waiter double-check: message landing before registration (C3)', async () => {
+  const waiters = new Set();
+  const messages = [];
+  // Caller checked (empty), then a post landed before the waiter was
+  // registered — the missed-wakeup window. Registration + recheck must
+  // finish immediately instead of sleeping the full wait.
+  assert.deepEqual(messages, []);
+  messages.push({ cursor: 1, envelope: { seq: 1 } });
+  const started = Date.now();
+  const early = await waitWithRecheck(waiters, () => [...messages], 5000).promise;
+  assert.equal(early.length, 1);
+  assert.ok(Date.now() - started < 1000, 'double-check should not wait for timeout');
+  assert.equal(waiters.size, 0);
+
+  // Normal wake path: poster calls every waiter; caller rechecks.
+  const waiting = waitWithRecheck(waiters, () => [...messages].slice(1), 5000);
+  assert.equal(waiters.size, 1);
+  messages.push({ cursor: 2, envelope: { seq: 2 } });
+  for (const wake of [...waiters]) wake();
+  assert.equal(await waiting.promise, undefined);
+  assert.equal(waiters.size, 0);
+
+  // Timeout path removes the waiter.
+  assert.equal(await waitWithRecheck(waiters, () => [], 20).promise, undefined);
+  assert.equal(waiters.size, 0);
+});
+
+test('timeout carries command_id/may_have_executed; cached duplicate handled (A5)', async (t) => {
+  const { agent, statePath } = await pairedSetup(t, { v2: false });
+
+  // Invalid command id is rejected before anything is sent.
+  const methodsBefore = [...agent.methods];
+  await assert.rejects(
+    callMethod({ statePath, method: 'echo', params: {}, timeoutSec: 5, commandId: 'nope' }),
+    /--command-id must be 16 hex/,
+  );
+  assert.deepEqual(agent.methods, methodsBefore);
+  assert.equal(normalizeCommandId('ABCDEF0123456789'), 'abcdef0123456789');
+  assert.equal(normalizeCommandId(undefined), null);
+
+  // Cached duplicate response: accepted, flagged, result unchanged.
+  const outcome = await withSession({ statePath }, (session) =>
+    session.rawCall('cached.test', {}, 15, { commandId: '0123456789abcdef' }),
+  );
+  assert.deepEqual(outcome.result, { cached_result: true });
+  assert.equal(outcome.duplicate, true);
+  assert.equal(outcome.cached, true);
+  assert.equal(outcome.commandId, '0123456789abcdef');
+
+  // Timeout: no blind retry happened (exactly one never.test reached
+  // the agent), and the error tells the caller it may have executed
+  // and which command id to reuse for a deliberate, deduped retry.
+  const run = await runCli(['call', 'never.test', '--timeout', '1'], statePath);
+  assert.notEqual(run.code, 0);
+  assert.match(run.stderr, /TIMEOUT: the command may have executed/);
+  const parsed = JSON.parse(run.stderr.slice(run.stderr.indexOf('{')));
+  assert.equal(parsed.error.code, 'timeout');
+  assert.equal(parsed.error.may_have_executed, true);
+  assert.equal(parsed.error.method, 'never.test');
+  assert.match(parsed.error.command_id, /^[0-9a-f]{16}$/);
+  assert.match(parsed.error.retry_hint, /Do not blindly retry/);
+  assert.ok(parsed.error.retry_hint.includes(parsed.error.command_id));
+  assert.equal(agent.methods.filter((m) => m === 'never.test').length, 1);
 });

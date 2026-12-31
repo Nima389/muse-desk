@@ -33,6 +33,22 @@
 //             agent's own seq. Response seq must strictly increase.
 //   ts/exp are unix milliseconds.
 //
+// Timeout / retry safety (A5): a command timeout does NOT mean the
+// command did not run — the agent may have executed it and the response
+// may simply be late or lost. The client therefore never automatically
+// retries a command (only idempotent long-poll GETs are retried on
+// transient gateway errors), and a timeout error carries the command_id
+// plus may_have_executed:true. Do not blindly retry a non-idempotent
+// method (shell.exec, update.apply, writes) after a timeout: check the
+// resulting state first. If a retry is safe, reuse the same command id
+// (--command-id / {commandId}) so an agent that dedupes by command id
+// can return its cached response instead of executing twice. Such a
+// cached response must arrive under a FRESH response seq (same command
+// id, optionally duplicate/cached:true); the client keeps strict
+// response-seq monotonicity and will skip a replayed old seq. A cached
+// response is surfaced as duplicate/cached in rawCall's return value;
+// call()/CLI results are unchanged.
+//
 // Protocol v2 (forward secrecy, negotiated per client process/session):
 //   Client sends on the v1 static mailbox, encrypted with static keys
 //   (AAD "2bdesk/v1/c2a", envelope v1):
@@ -71,8 +87,14 @@
 // pairing nonces are stored because the transcript (and therefore every
 // session key and mailbox id) is derived from them.
 //
-// CLI (musedesk-client, version 0.2.0):
-//   pair --relay URL --code CODE [--name Muse] [--relay-token T] [--timeout 120]
+// CLI (musedesk-client, version 0.3.1):
+//   pair --relay URL --code CODE [--name Muse] [--api-key K] [--timeout 120]
+//        (--relay-token T is the legacy alias for --api-key; the relay URL
+//        may carry a path, e.g. https://relay.example.com/k/<key-id>, and
+//        the credential is stored in the state field relay_token either
+//        way — no state migration. whoami reports only the credential
+//        type, "api-key" for mdk1.* keys and "token" otherwise, never
+//        the value.)
 //   call <method> [paramsJSON] [--timeout 60]
 //   shell "<command>" [--timeout 60]     (method shell.exec, params {command})
 //   status [--timeout 60]                (method system.info)
@@ -91,9 +113,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const CLIENT_VERSION = '0.2.0';
+export const CLIENT_VERSION = '0.3.1';
 export const CHUNK_SIZE = 512 * 1024; // 512 KiB file transfer chunks
 export const REKEY_EVERY = 100; // v2 ratchet-lite: rekey every N messages/direction
+export const MAX_CALL_TIMEOUT_SEC = 900;
+// State-lock staleness must exceed the longest single call (900s), or a
+// waiter could steal the lock from a live 900s call and both processes
+// would allocate the same seq (AEAD nonce reuse). The holder also
+// heartbeats the lock mtime, so multi-chunk sessions longer than this
+// are not stolen either; see withStateLock.
+export const STATE_LOCK_STALE_MS = 960_000;
+export const STATE_LOCK_WAIT_MS = 120_000;
+const STATE_LOCK_HEARTBEAT_MS = 30_000;
 
 const PAIR_MAILBOX_PREFIX = '2bdesk/pair-mailbox/v1';
 const PAIR_KEY_INFO = '2bdesk/pair-key/v1';
@@ -158,6 +189,16 @@ export function formatErrorJson(err) {
     error.hint = CORRECTION_HINT;
   }
   if (err?.code === 'denied_by_user') error.denied_by_user = true;
+  if (err?.code === 'timeout') {
+    // The command may have executed; see the A5 note at the top.
+    error.may_have_executed = true;
+    if (err.details?.command_id) error.command_id = err.details.command_id;
+    if (err.details?.method) error.method = err.details.method;
+    error.retry_hint =
+      err.details?.retry_hint ??
+      'Do not blindly retry a non-idempotent method after a timeout; ' +
+        'check the resulting state first, or retry with the same --command-id.';
+  }
   return { ok: false, error };
 }
 
@@ -172,6 +213,15 @@ export function formatErrorHuman(err) {
   }
   if (err?.code === 'denied_by_user') {
     return `DENIED BY USER: ${err.message || 'the user denied this request.'} Do not retry it unchanged.`;
+  }
+  if (err?.code === 'timeout') {
+    return (
+      'TIMEOUT: the command may have executed even though no response arrived. ' +
+      'Do not blindly retry a non-idempotent method; check the resulting state first' +
+      (err.details?.command_id
+        ? `, or retry with the same --command-id ${err.details.command_id}.`
+        : '.')
+    );
   }
   return null;
 }
@@ -453,11 +503,18 @@ export function loadState(statePath = defaultStatePath()) {
   return state;
 }
 
-/** State summary safe to print: no private key, token, or nonces. */
+/** Credential type from its shape only; the value is never exposed. */
+export function credentialType(credential) {
+  if (typeof credential !== 'string' || credential.length === 0) return null;
+  return credential.startsWith('mdk1.') ? 'api-key' : 'token';
+}
+
+/** State summary safe to print: no private key, credential, or nonces. */
 export function whoamiSummary(state) {
   return {
     paired: true,
     relay: state.relay,
+    credential: credentialType(state.relay_token),
     client_name: state.client_name ?? null,
     client_pub: state.client_pub,
     device_name: state.device_name ?? null,
@@ -472,7 +529,8 @@ export function whoamiSummary(state) {
 
 // ------------------------------------------------------------------ relay
 
-function normalizeRelay(relay) {
+/** Validate a relay base URL, preserving any path (e.g. /k/<key-id>). */
+export function normalizeRelay(relay) {
   const url = new URL(relay);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`relay URL must be http(s): ${relay}`);
@@ -482,9 +540,12 @@ function normalizeRelay(relay) {
   }
   const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname);
   if (url.protocol === 'http:' && !loopback) {
-    throw new Error('relay over the internet must be HTTPS (the relay token would leak over HTTP)');
+    throw new Error('relay over the internet must be HTTPS (the relay credential would leak over HTTP)');
   }
-  return relay.replace(/\/+$/, '');
+  // Keep the path: an API key's dedicated URL is <origin>/k/<key-id>,
+  // and mailbox requests append /v1/mailbox/... to it. Trailing
+  // slashes are dropped so the append never doubles them.
+  return url.origin + url.pathname.replace(/\/+$/, '');
 }
 
 // Minimal HTTPS-over-CONNECT-proxy transport. Some environments (including
@@ -605,9 +666,25 @@ export function postEnvelope(relay, mailbox, envelope, token) {
   });
 }
 
+/**
+ * True only for a Deepnote project host: hostname is exactly
+ * deepnoteproject.com or a subdomain of it. A substring check would
+ * also match evil-deepnoteproject.com, deepnoteproject.com.evil.example,
+ * and URLs merely containing the string in path/query/userinfo.
+ */
+export function isDeepnoteRelay(relay) {
+  let hostname;
+  try {
+    hostname = new URL(String(relay)).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return hostname === 'deepnoteproject.com' || hostname.endsWith('.deepnoteproject.com');
+}
+
 /** Deepnote gateway 504s on long polls; cap wait there. */
 export function pollWaitCapSeconds(relay) {
-  return String(relay).includes('deepnoteproject.com') ? 5 : 25;
+  return isDeepnoteRelay(relay) ? 5 : 25;
 }
 export function isTransientRelayError(err) {
   return /relay responded (502|503|504)\b/.test(String(err?.message ?? err));
@@ -687,10 +764,16 @@ async function pairLocked({
   relay,
   code,
   name = 'Muse',
+  apiKey,
   relayToken,
   timeoutSec = 120,
   statePath = defaultStatePath(),
 } = {}) {
+  // --api-key is preferred; --relay-token stays as the legacy alias.
+  // Either way the credential lands in the state field relay_token.
+  const credential = [apiKey, relayToken].find(
+    (v) => typeof v === 'string' && v.length > 0,
+  );
   relay = normalizeRelay(relay);
   const secret = base32Decode(code);
   if (secret.length !== 16) {
@@ -718,11 +801,11 @@ async function pairLocked({
       from: 'client',
       nonce: crypto.randomBytes(12),
     }),
-    relayToken,
+    credential,
   );
 
   const deadline = Date.now() + timeoutSec * 1000;
-  const { value: accept } = await pollUntil(relay, mailbox, relayToken, 0, deadline, (envelope) => {
+  const { value: accept } = await pollUntil(relay, mailbox, credential, 0, deadline, (envelope) => {
     if (envelope?.from !== 'agent') return undefined; // our own hello, etc.
     let msg;
     try {
@@ -749,7 +832,7 @@ async function pairLocked({
   const state = {
     v: 1,
     relay,
-    ...(relayToken ? { relay_token: relayToken } : {}),
+    ...(credential ? { relay_token: credential } : {}),
     client_name: name,
     client_priv: keyPair.privateDerB64,
     client_pub: keyPair.publicRaw.toString('base64'),
@@ -788,37 +871,163 @@ function sessionFromState(state) {
   };
 }
 
-async function withStateLock(statePath, fn) {
-  // Serialize concurrent CLI processes: two calls sharing one state file
-  // would otherwise allocate the same seq (AEAD nonce reuse) and clobber
-  // each other's cursor/seq progress.
+/** Signal-0 liveness probe; EPERM means the pid exists but is not ours. */
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+/**
+ * Parse a state-lock file: JSON {pid, created_at_ms, token} written by
+ * current clients. Legacy locks are empty/unparseable; pid/token are
+ * then null and staleness falls back to the file mtime alone.
+ */
+export function parseStateLock(content, mtimeMs) {
+  let pid = null;
+  let createdAtMs = null;
+  let token = null;
+  try {
+    const parsed = JSON.parse(content);
+    if (Number.isInteger(parsed?.pid) && parsed.pid > 0) pid = parsed.pid;
+    if (Number.isFinite(parsed?.created_at_ms)) createdAtMs = parsed.created_at_ms;
+    if (typeof parsed?.token === 'string' && parsed.token) token = parsed.token;
+  } catch { /* legacy or partially written lock */ }
+  return {
+    pid,
+    createdAtMs,
+    token,
+    mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : null,
+  };
+}
+
+/**
+ * A lock may be stolen only when its holder is provably gone or silent:
+ * the recorded pid is dead, OR the lock has not been heartbeated for
+ * longer than staleMs (default 960s > the 900s max call timeout). A
+ * live holder heartbeats the mtime, so neither a single 900s call nor
+ * a longer multi-chunk session is ever stolen from. Age is measured
+ * from mtime (last heartbeat), falling back to the recorded timestamp.
+ */
+export function stateLockIsStale(
+  lock,
+  { nowMs = Date.now(), staleMs = STATE_LOCK_STALE_MS, pidAlive = isPidAlive } = {},
+) {
+  if (!lock) return true;
+  const lastSeenMs = lock.mtimeMs ?? lock.createdAtMs;
+  if (lastSeenMs === null || nowMs - lastSeenMs > staleMs) return true;
+  if (lock.pid !== null && !pidAlive(lock.pid)) return true;
+  return false;
+}
+
+function readStateLockSnapshot(lockPath) {
+  const stat = fs.statSync(lockPath);
+  const content = fs.readFileSync(lockPath, 'utf8');
+  return { stat, content, lock: parseStateLock(content, stat.mtimeMs) };
+}
+
+/**
+ * Serialize concurrent CLI processes: two calls sharing one state file
+ * would otherwise allocate the same seq (AEAD nonce reuse) and clobber
+ * each other's cursor/seq progress. Options exist for tests; defaults
+ * are the production values.
+ */
+export async function withStateLock(statePath, fn, options = {}) {
+  const waitMs = options.waitMs ?? STATE_LOCK_WAIT_MS;
+  const staleMs = options.staleMs ?? STATE_LOCK_STALE_MS;
+  const heartbeatMs = options.heartbeatMs ?? STATE_LOCK_HEARTBEAT_MS;
+  const pollMs = options.pollMs ?? 100;
+  const pidAlive = options.pidAlive ?? isPidAlive;
   fs.mkdirSync(path.dirname(statePath), { recursive: true, mode: 0o700 });
   const lockPath = `${statePath}.lock`;
-  const deadline = Date.now() + 120_000;
+  const token = crypto.randomBytes(8).toString('hex');
+  const deadline = Date.now() + waitMs;
   let fd;
   for (;;) {
     try {
       fd = fs.openSync(lockPath, 'wx', 0o600);
+      try {
+        fs.writeSync(
+          fd,
+          JSON.stringify({ pid: process.pid, created_at_ms: Date.now(), token }) + '\n',
+        );
+      } catch (err) {
+        fs.closeSync(fd);
+        try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
+        throw err;
+      }
       break;
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
+      let stoleStaleLock = false;
       try {
-        const age = Date.now() - fs.statSync(lockPath).mtimeMs;
-        if (age > 180_000) {
-          fs.unlinkSync(lockPath); // stale lock from a crashed process
-          continue;
+        const snapshot = readStateLockSnapshot(lockPath);
+        if (stateLockIsStale(snapshot.lock, { staleMs, pidAlive })) {
+          // Re-verify identity immediately before unlinking so a lock
+          // freshly created by another waiter is not deleted instead.
+          const again = readStateLockSnapshot(lockPath);
+          if (
+            again.stat.ino === snapshot.stat.ino &&
+            again.content === snapshot.content &&
+            again.stat.mtimeMs === snapshot.stat.mtimeMs
+          ) {
+            fs.unlinkSync(lockPath); // stale lock from a crashed/hung process
+            stoleStaleLock = true;
+          }
         }
-      } catch { /* raced removal; retry */ }
-      if (Date.now() > deadline) throw new Error('another musedesk client call is in progress');
-      await sleep(100);
+      } catch { /* raced removal; retry after the poll sleep */ }
+      if (stoleStaleLock) continue;
+      if (Date.now() >= deadline) {
+        throw new Error('another musedesk client call is in progress');
+      }
+      await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
     }
   }
+  // Heartbeat: refresh mtime while held (only if the lock is still
+  // ours), so long sessions are never mistaken for stale.
+  const heartbeat = setInterval(() => {
+    try {
+      const { lock } = readStateLockSnapshot(lockPath);
+      if (lock.token !== token) {
+        clearInterval(heartbeat); // stolen/replaced; leave it alone
+        return;
+      }
+      const now = new Date();
+      fs.utimesSync(lockPath, now, now);
+    } catch { /* lock vanished; release path handles it */ }
+  }, heartbeatMs);
+  heartbeat.unref?.();
   try {
     return await fn();
   } finally {
+    clearInterval(heartbeat);
     fs.closeSync(fd);
-    try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
+    try {
+      // Only remove our own lock; if it was stolen and recreated, the
+      // file now belongs to another process.
+      if (readStateLockSnapshot(lockPath).lock.token === token) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch { /* already gone */ }
   }
+}
+
+/**
+ * Validate/normalize a caller-supplied command id (hex16, the same
+ * shape the client generates). Returns null when none was supplied.
+ */
+export function normalizeCommandId(commandId) {
+  if (commandId === undefined || commandId === null) return null;
+  const normalized = String(commandId).toLowerCase();
+  if (!/^[0-9a-f]{16}$/.test(normalized)) {
+    throw new Error('--command-id must be 16 hex characters');
+  }
+  return normalized;
 }
 
 /**
@@ -955,25 +1164,29 @@ export class ClientSession {
     saveState(state, statePath);
   }
 
-  async call(method, params = {}, timeoutSec = 60) {
-    if (!(timeoutSec > 0) || timeoutSec > 900) {
-      throw new Error('--timeout must be between 1 and 900 seconds');
+  async call(method, params = {}, timeoutSec = 60, { commandId } = {}) {
+    if (!(timeoutSec > 0) || timeoutSec > MAX_CALL_TIMEOUT_SEC) {
+      throw new Error(`--timeout must be between 1 and ${MAX_CALL_TIMEOUT_SEC} seconds`);
     }
+    normalizeCommandId(commandId); // validate before hello/seq allocation
     await this.ensureV2(timeoutSec);
-    return (await this.rawCall(method, params, timeoutSec)).result;
+    return (await this.rawCall(method, params, timeoutSec, { commandId })).result;
   }
 
-  async rawCall(method, params, timeoutSec, { forceV1 = false } = {}) {
+  async rawCall(method, params, timeoutSec, { forceV1 = false, commandId } = {}) {
     const { state, statePath } = this;
     const useV2 = !forceV1 && this.v2 !== null;
+    // Default: a fresh id per call. A caller retrying after a timeout
+    // may pass the original id so an agent deduping by command id can
+    // return its cached response instead of executing twice (A5). The
+    // client itself never retries a command automatically.
+    const id = normalizeCommandId(commandId) ?? crypto.randomBytes(8).toString('hex');
 
     // Consume and persist the outgoing seq BEFORE sending: reusing a seq
     // would reuse the AEAD nonce and be rejected by the agent.
     state.seq_out += 1;
     const seq = state.seq_out;
     saveState(state, statePath);
-
-    const id = crypto.randomBytes(8).toString('hex'); // hex16, unique per call
     const ts = Date.now();
     const command = {
       type: 'command',
@@ -1054,17 +1267,37 @@ export class ClientSession {
     }
 
     if (!outcome) {
-      throw new RpcError('timeout', `timed out after ${timeoutSec}s waiting for ${method} response`);
+      // A5: no automatic retry — the command may have executed. Surface
+      // the id so a deliberate retry can reuse it for agent-side dedup.
+      throw new RpcError(
+        'timeout',
+        `timed out after ${timeoutSec}s waiting for ${method} response`,
+        {
+          method,
+          command_id: id,
+          seq,
+          may_have_executed: true,
+          retry_hint:
+            'Do not blindly retry a non-idempotent method after a timeout; ' +
+            `check the resulting state first, or retry with the same --command-id ${id}.`,
+        },
+      );
     }
+    // Agent dedup: a cached response to a duplicate command id. It is
+    // accepted like any response (fresh response seq, matching id —
+    // enforced above) and merely flagged for the caller.
+    const duplicate = Boolean(outcome.duplicate ?? outcome.cached ?? outcome.deduped);
     if (outcome.ok) {
       return {
         result: outcome.result ?? null,
         seq,
         responseSeq: outcome.seq,
         protocol: useV2 ? 2 : 1,
+        commandId: id,
+        ...(duplicate ? { duplicate: true, cached: true } : {}),
       };
     }
-    const error = outcome.error ?? {};
+    const error = { ...(outcome.error ?? {}), ...(duplicate ? { duplicate: true, cached: true } : {}) };
     const rpcError = new RpcError(
       error.code ?? 'agent_error',
       error.message ?? `${method} failed`,
@@ -1093,7 +1326,9 @@ export async function withSession(args = {}, fn) {
 
 export async function callMethod(args = {}) {
   return withSession(args, (session) =>
-    session.call(args.method, args.params ?? {}, args.timeoutSec ?? 60),
+    session.call(args.method, args.params ?? {}, args.timeoutSec ?? 60, {
+      commandId: args.commandId,
+    }),
   );
 }
 
@@ -1313,7 +1548,7 @@ export async function takeScreenshot(args = {}) {
 const USAGE = `Muse Desk client ${CLIENT_VERSION} (musedesk-client)
 
 Usage:
-  musedesk-client pair --relay URL --code CODE [--name Muse] [--relay-token T] [--timeout 120]
+  musedesk-client pair --relay URL --code CODE [--name Muse] [--api-key K] [--timeout 120]
   musedesk-client call <method> [paramsJSON] [--timeout 60]
   musedesk-client shell "<command>" [--timeout 60]
   musedesk-client status [--timeout 60]
@@ -1326,13 +1561,22 @@ Usage:
   musedesk-client whoami
   musedesk-client --version
 
+pair: --api-key K is the relay credential (an mdk1.* API key; use it with
+the key's dedicated relay URL, e.g. --relay https://relay.example.com/k/<key-id>).
+--relay-token T is the legacy alias and still works; --api-key wins when both
+are given (env: MUSEDESK_API_KEY, then MUSEDESK_RELAY_TOKEN). The credential
+is stored in the state field relay_token either way; whoami shows only its
+type ("api-key" or "token"), never the value.
 Upload/download transfer in 512KiB chunks (file.write_chunk/file.read_chunk)
 and verify the final SHA-256 against file.hash; --timeout is per chunk.
 download --resume continues from the existing local file size.
 screenshot --monitor takes a monitor index or "all" (screen.monitors lists them).
 
 Options: --json (errors as pure JSON on stderr), --protocol 1|2 (1 = no v2
-hello), --state PATH.
+hello), --state PATH, --command-id HEX16 (call/shell/status/monitors/update:
+reuse a timed-out command's id so the agent can dedupe instead of
+re-executing; a timeout may mean the command already ran — do not blindly
+retry non-idempotent methods).
 State: env MUSEDESK_CLIENT_STATE (legacy 2BDESK_CLIENT_STATE honored) or
 ~/.config/musedesk/client.json (mode 0600; a legacy ~/.config/2bdesk/
 client.json is copied over if the new file is absent, never deleted).
@@ -1345,12 +1589,14 @@ function parseArgs(args) {
     '--relay': 'relay',
     '--code': 'code',
     '--name': 'name',
+    '--api-key': 'apiKey',
     '--relay-token': 'relayToken',
     '--timeout': 'timeout',
     '--monitor': 'monitor',
     '--out': 'out',
     '--protocol': 'protocol',
     '--state': 'state',
+    '--command-id': 'commandId',
   };
   const flags = { '--resume': 'resume', '--json': 'json' };
   let literal = false;
@@ -1421,6 +1667,7 @@ async function main(argv) {
         relay: options.relay,
         code: options.code,
         name: options.name ?? 'Muse',
+        apiKey: options.apiKey ?? envFirst('MUSEDESK_API_KEY'),
         relayToken:
           options.relayToken ?? envFirst('MUSEDESK_RELAY_TOKEN', '2BDESK_RELAY_TOKEN'),
         timeoutSec: options.timeout ?? 120,
@@ -1445,6 +1692,7 @@ async function main(argv) {
         method,
         params,
         timeoutSec: options.timeout ?? 60,
+        commandId: options.commandId,
       });
       break;
     }
@@ -1456,6 +1704,7 @@ async function main(argv) {
         method: 'shell.exec',
         params: { command: shellCommand },
         timeoutSec: options.timeout ?? 60,
+        commandId: options.commandId,
       });
       break;
     }
@@ -1465,6 +1714,7 @@ async function main(argv) {
         method: 'system.info',
         params: {},
         timeoutSec: options.timeout ?? 60,
+        commandId: options.commandId,
       });
       break;
     case 'upload': {
@@ -1508,6 +1758,7 @@ async function main(argv) {
         method: 'screen.monitors',
         params: {},
         timeoutSec: options.timeout ?? 60,
+        commandId: options.commandId,
       });
       break;
     case 'update': {
@@ -1520,6 +1771,7 @@ async function main(argv) {
         method: `update.${subcommand}`,
         params: {},
         timeoutSec: options.timeout ?? (subcommand === 'apply' ? 300 : 60),
+        commandId: options.commandId,
       });
       break;
     }

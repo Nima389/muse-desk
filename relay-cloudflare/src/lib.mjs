@@ -90,6 +90,44 @@ export function appendMessage(messages, envelope, bytes, lastCursor, nowMs = Dat
   return { cursor };
 }
 
+/**
+ * Register a long-poll waiter, then immediately recheck for messages
+ * (missed-wakeup double-check): a message that landed between the
+ * caller's first check and waiter registration must finish the wait at
+ * once instead of sleeping until the wait timeout. Resolves with the
+ * recheck result when it is non-empty, otherwise with undefined when
+ * woken (a poster calls every waiter in the set), when `finish()` is
+ * called, or on timeout — the caller then rechecks. Keep in sync with
+ * relay/relay.mjs (separate deployments, no shared import).
+ */
+export function waitWithRecheck(waiters, recheck, waitMs) {
+  let finish = () => {};
+  const promise = new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => finish(), waitMs);
+    finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      waiters.delete(finish);
+      resolve(value);
+    };
+    waiters.add(finish);
+    let messages;
+    try {
+      messages = recheck();
+    } catch (err) {
+      settled = true;
+      clearTimeout(timer);
+      waiters.delete(finish);
+      reject(err);
+      return;
+    }
+    if (messages?.length) finish(messages);
+  });
+  return { promise, finish: () => finish() };
+}
+
 /** Fixed-window rate limiter (per isolate; basic abuse brake only). */
 export class RateLimiter {
   constructor(limitPerMin) {

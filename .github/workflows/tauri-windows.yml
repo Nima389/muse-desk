@@ -3,21 +3,66 @@ name: Tauri panel app (Windows)
 # Builds the Tauri v2 panel shell (tauri/) into a per-user NSIS
 # installer on windows-latest. On version tags the installer is also
 # attached to the GitHub release next to the agent zip.
+#
+# Trigger shape matters: a `paths:` filter on the push event also
+# applies to tag pushes, so a release tag whose last commit did not
+# touch tauri/ would silently skip the panel build. Instead there is
+# no paths filter here; a cheap Ubuntu "changes" job decides whether
+# a branch push touched tauri/, while tag pushes and manual runs
+# always build.
 
 "on":
   push:
+    branches:
+      - "**"
     tags:
       - "v*"
-    paths:
-      - "tauri/**"
-      - ".github/workflows/tauri-windows.yml"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  changes:
+    name: Decide whether to build
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check trigger and changed paths
+        id: decide
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          # Tags and manual runs always build the panel app.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] || [[ "$REF" == refs/tags/* ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Branch push: build only when tauri/ or this workflow changed.
+          if [ -z "${BEFORE:-}" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BEFORE" "$AFTER" | grep -Eq '^(tauri/|\.github/workflows/tauri-windows\.yml$)'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    name: Build panel app (Windows)
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: windows-latest
     defaults:
       run:
