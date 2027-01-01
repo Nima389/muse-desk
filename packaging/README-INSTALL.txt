@@ -1,4 +1,4 @@
-Muse Desk 0.3.1 - Installation
+Muse Desk 0.3.2 - Installation
 ============================
 
 Requirements

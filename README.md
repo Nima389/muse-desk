@@ -2,7 +2,7 @@
 
 # Muse Desk
 
-[![Version](https://img.shields.io/badge/version-0.3.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.2-blue)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)](#install-windows)
 
@@ -12,8 +12,7 @@ A secure desktop companion agent for Windows that lets Muse work on your
 PC — terminal, files, processes, windows and system info — through a blind
 relay with end-to-end encryption and local approval for dangerous actions.
 
-> نسخه فارسی: [README.fa.md](README.fa.md) ·
-
+> Persian documentation: [README.fa.md](README.fa.md) ·
 > Changes: [CHANGELOG.md](CHANGELOG.md)
 
 ## How it works
@@ -41,6 +40,9 @@ relay with end-to-end encryption and local approval for dangerous actions.
 - Interactive terminals run on a real ConPTY pseudo-console; screen
   capture and input cover all monitors with per-monitor DPI; large
   files transfer in chunks.
+- Direct chat with Muse from inside the panel, and a phone app
+  (PWA) served by the relay at `/app` — see
+  [Direct chat and the phone app](#direct-chat-and-the-phone-app).
 - Emergency stop from the panel, the tray menu, or `Ctrl+Alt+P`.
 - Files are only accessible inside folders you allow in the panel
   (default shared folder: `%USERPROFILE%\MuseDeskFiles`).
@@ -59,7 +61,7 @@ relay with end-to-end encryption and local approval for dangerous actions.
 | `src/` | Windows desktop agent (Rust, std only) |
 | `ui/` | Local control panel (single HTML file, fa/en) |
 | `relay/` | Blind mailbox relay, self-hosted (Node.js >= 20, stdlib only) |
-| `relay-cloudflare/` | Public relay on Cloudflare Workers + D1: accounts + API keys, legacy tokens deprecated |
+| `relay-cloudflare/` | Public relay on Cloudflare Workers + D1: accounts + API keys, phone PWA at `/app`, legacy tokens deprecated |
 | `client/` | Muse-side CLI client (Node.js >= 20, stdlib only) |
 | `packaging/` | Windows installer/uninstaller (PowerShell, per-user) |
 | `tauri/` | Optional native panel window (Tauri v2) |
@@ -69,9 +71,9 @@ relay with end-to-end encryption and local approval for dangerous actions.
 
 Two downloads are published on the release page:
 
-1. **Installer** — `MuseDesk-0.3.1-setup.exe`: run the setup wizard
+1. **Installer** — `MuseDesk-0.3.2-setup.exe`: run the setup wizard
    and you are done. Best for everyday use on your own PC.
-2. **Live (portable)** — `MuseDesk-0.3.1-live-windows-x64.zip`:
+2. **Live (portable)** — `MuseDesk-0.3.2-live-windows-x64.zip`:
    extract it anywhere and run `MuseDesk.exe` directly, no install
    needed. Inside the folder, `Install.cmd` installs it permanently
    whenever you want. See `README-LIVE.txt` in the zip.
@@ -172,14 +174,46 @@ node client/musedesk-client.mjs shell "git --version"
 For a self-hosted relay or a legacy token, `--relay-token <TOKEN>`
 still works exactly as before.
 
+## Direct chat and the phone app
+
+Since 0.3.2 you can talk to Muse without leaving Muse Desk:
+
+- **Chat in the panel.** The local control panel has a direct chat
+  with Muse. Honest limit: replies are not instant push — Muse
+  answers when the Muse-side client next polls the relay, so if
+  that client is not running or not checking in, your message waits
+  until it does.
+- **Phone app (PWA).** The relay serves a phone app at `/app`
+  (e.g. `https://relay.example.com/app`). Open it on your phone and
+  add it to the home screen; no app store or separate install is
+  needed.
+
+The phone pairs as its **own paired client**, exactly like any
+other client: a one-time code shown in the panel, approved locally
+on the PC. It gets its own identity and key — it does not reuse
+the Muse client's — and the owner assigns its access tier
+(Observe/Act/Trusted) the same way. Nothing about the safety model
+changes: dangerous actions still need local approval on the PC
+(the phone cannot approve its own requests), emergency stop and
+revoke still work from the panel, and traffic still goes through
+the blind relay as end-to-end-encrypted envelopes.
+
+One phone-specific caveat: the phone's client key is stored in the
+phone browser's `localStorage`. Anyone who can use that browser
+profile on an unlocked phone can act as that paired client (within
+its tier), and clearing the browser's site data loses the key, so
+the phone would need to pair again. If the phone is lost, revoke
+its pairing from the panel. See
+[docs/SECURITY.md](docs/SECURITY.md).
+
 ## Build from source
 
 Requires Rust and clang/lld for the Windows target:
 
 ```bash
 ./scripts/build-windows.sh   # x86_64-pc-windows-gnullvm, icon+metadata embedded
-./scripts/package.sh         # MuseDesk-0.3.1-live-windows-x64.zip + SHA256SUMS
-./scripts/sign-release.sh dist/MuseDesk-0.3.1-live-windows-x64.zip dist/SHA256SUMS.txt
+./scripts/package.sh         # MuseDesk-0.3.2-live-windows-x64.zip + SHA256SUMS
+./scripts/sign-release.sh dist/MuseDesk-0.3.2-live-windows-x64.zip dist/SHA256SUMS.txt
 ```
 
 `build.rs` embeds `assets/icon.ico` (regenerate with

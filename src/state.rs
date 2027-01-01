@@ -174,6 +174,405 @@ pub struct Project {
     pub tasks: Vec<(String, String)>,
 }
 
+// ---- agent chat (panel <-> paired Muse client) ----
+//
+// Conversations live in their own chats.json in the data dir (not in
+// config.json, which is rewritten for pairing/settings and must stay
+// small): a JSON array of
+//   {id, title, created_at, updated_at,
+//    messages: [{id, role: "user"|"muse", text, ts, delivered}]}
+// Timestamps are epoch milliseconds. `delivered` is only meaningful
+// for role "user": it flips to true when a paired client collects the
+// message via chat.poll. Muse replies are stored delivered=true (they
+// are never polled). Caps are enforced by rejecting, never by silently
+// deleting history or truncating message text.
+
+pub const CHAT_MAX_CONVERSATIONS: usize = 100;
+pub const CHAT_MAX_MESSAGES: usize = 500;
+pub const CHAT_MAX_TEXT_CHARS: usize = 8000;
+/// Auto-title length (chars) taken from the first user message.
+pub const CHAT_AUTO_TITLE_CHARS: usize = 60;
+/// Explicit titles are truncated to this many chars.
+pub const CHAT_MAX_TITLE_CHARS: usize = 120;
+/// last_preview length (chars) in conversation metadata.
+pub const CHAT_PREVIEW_CHARS: usize = 120;
+/// Max undelivered messages returned by one chat.poll (envelope size);
+/// `has_more` in the result tells the client to poll again.
+pub const CHAT_POLL_MAX_BATCH: usize = 100;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatMessage {
+    pub id: String,
+    /// "user" (typed in the local panel) or "muse" (paired client).
+    pub role: String,
+    pub text: String,
+    pub ts: u64,
+    pub delivered: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatConversation {
+    pub id: String,
+    /// May be empty until the first user message auto-titles it.
+    pub title: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub messages: Vec<ChatMessage>,
+}
+
+/// (code, message) — the same error shape commands.rs returns, so the
+/// envelope layer can pass codes through unchanged.
+pub type ChatError = (String, String);
+
+fn chat_err(code: &str, msg: impl Into<String>) -> ChatError {
+    (code.to_string(), msg.into())
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Title derived from a user message: its first non-empty line,
+/// whitespace-collapsed, truncated to CHAT_AUTO_TITLE_CHARS.
+pub fn chat_auto_title(text: &str) -> String {
+    let first_line = text
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    truncate_chars(&first_line, CHAT_AUTO_TITLE_CHARS)
+}
+
+/// Validate message text. The text is stored exactly as given (no
+/// trimming); only empty/whitespace-only and over-cap text is rejected.
+pub fn validate_chat_text(text: &str) -> Result<(), ChatError> {
+    if text.trim().is_empty() {
+        return Err(chat_err("bad_params", "متن پیام خالی است"));
+    }
+    if text.chars().count() > CHAT_MAX_TEXT_CHARS {
+        return Err(chat_err(
+            "chat_text_too_long",
+            format!("متن پیام حداکثر {} نویسه است", CHAT_MAX_TEXT_CHARS),
+        ));
+    }
+    Ok(())
+}
+
+fn new_chat_id(existing: &[ChatConversation]) -> String {
+    loop {
+        let id = hex_encode(&random_vec(12));
+        if !existing.iter().any(|c| c.id == id) {
+            return id;
+        }
+    }
+}
+
+/// Create a conversation. `title` None/empty leaves the title empty;
+/// the first user message then auto-titles it (see append_chat_message).
+pub fn create_chat_conversation(
+    chats: &mut Vec<ChatConversation>,
+    title: Option<&str>,
+    now: u64,
+) -> Result<ChatConversation, ChatError> {
+    if chats.len() >= CHAT_MAX_CONVERSATIONS {
+        return Err(chat_err(
+            "chat_conversation_limit",
+            format!(
+                "حداکثر {} گفتگو نگه داشته می‌شود؛ اول یکی را حذف کنید",
+                CHAT_MAX_CONVERSATIONS
+            ),
+        ));
+    }
+    let title = title
+        .map(|t| truncate_chars(t.trim(), CHAT_MAX_TITLE_CHARS))
+        .unwrap_or_default();
+    let conv = ChatConversation {
+        id: new_chat_id(chats),
+        title,
+        created_at: now,
+        updated_at: now,
+        messages: Vec::new(),
+    };
+    chats.push(conv.clone());
+    Ok(conv)
+}
+
+/// Append a message (`role` "user" or "muse") to a conversation.
+/// Auto-titles from the first user message while the title is empty.
+pub fn append_chat_message(
+    chats: &mut [ChatConversation],
+    conv_id: &str,
+    role: &str,
+    text: &str,
+    now: u64,
+) -> Result<ChatMessage, ChatError> {
+    if role != "user" && role != "muse" {
+        return Err(chat_err("bad_params", "role باید user یا muse باشد"));
+    }
+    validate_chat_text(text)?;
+    let conv = chats
+        .iter_mut()
+        .find(|c| c.id == conv_id)
+        .ok_or_else(|| chat_err("chat_not_found", "گفتگو پیدا نشد"))?;
+    if conv.messages.len() >= CHAT_MAX_MESSAGES {
+        return Err(chat_err(
+            "chat_message_limit",
+            format!(
+                "این گفتگو به سقف {} پیام رسیده است؛ گفتگوی تازه‌ای شروع کنید",
+                CHAT_MAX_MESSAGES
+            ),
+        ));
+    }
+    let message = ChatMessage {
+        id: hex_encode(&random_vec(12)),
+        role: role.to_string(),
+        text: text.to_string(),
+        ts: now,
+        // Only user messages wait for collection by the paired client.
+        delivered: role == "muse",
+    };
+    if role == "user" && conv.title.is_empty() {
+        conv.title = chat_auto_title(text);
+    }
+    conv.updated_at = now;
+    conv.messages.push(message.clone());
+    Ok(message)
+}
+
+pub fn delete_chat_conversation(
+    chats: &mut Vec<ChatConversation>,
+    conv_id: &str,
+) -> Result<(), ChatError> {
+    let before = chats.len();
+    chats.retain(|c| c.id != conv_id);
+    if chats.len() == before {
+        return Err(chat_err("chat_not_found", "گفتگو پیدا نشد"));
+    }
+    Ok(())
+}
+
+/// Collect undelivered user messages across all conversations, oldest
+/// first, marking each returned message delivered. `since_ts`, when
+/// given, only collects messages with ts > since_ts (older undelivered
+/// messages stay pending for a later unfiltered poll). At most `limit`
+/// messages are returned; the bool reports whether more remain.
+pub fn poll_undelivered_chat(
+    chats: &mut [ChatConversation],
+    since_ts: Option<u64>,
+    limit: usize,
+) -> (Vec<(String, ChatMessage)>, bool) {
+    let mut pending: Vec<(u64, usize, usize)> = Vec::new();
+    for (ci, conv) in chats.iter().enumerate() {
+        for (mi, msg) in conv.messages.iter().enumerate() {
+            if msg.role == "user"
+                && !msg.delivered
+                && since_ts.map(|since| msg.ts > since).unwrap_or(true)
+            {
+                pending.push((msg.ts, ci, mi));
+            }
+        }
+    }
+    // Stable sort: equal timestamps keep conversation/message order.
+    pending.sort_by_key(|(ts, _, _)| *ts);
+    let has_more = pending.len() > limit;
+    let mut out = Vec::new();
+    for (_, ci, mi) in pending.into_iter().take(limit) {
+        let conv = &mut chats[ci];
+        conv.messages[mi].delivered = true;
+        out.push((conv.id.clone(), conv.messages[mi].clone()));
+    }
+    (out, has_more)
+}
+
+pub fn chat_message_json(msg: &ChatMessage) -> Value {
+    Value::obj(vec![
+        ("id", Value::from(msg.id.clone())),
+        ("role", Value::from(msg.role.clone())),
+        ("text", Value::from(msg.text.clone())),
+        ("ts", Value::from(msg.ts)),
+        ("delivered", Value::from(msg.delivered)),
+    ])
+}
+
+/// Conversation metadata (no messages): the list shape shared by the
+/// panel API and chat.list.
+pub fn chat_conversation_meta_json(conv: &ChatConversation) -> Value {
+    let last_preview = conv
+        .messages
+        .last()
+        .map(|m| {
+            truncate_chars(
+                &m.text.split_whitespace().collect::<Vec<_>>().join(" "),
+                CHAT_PREVIEW_CHARS,
+            )
+        })
+        .unwrap_or_default();
+    let undelivered_count = conv
+        .messages
+        .iter()
+        .filter(|m| m.role == "user" && !m.delivered)
+        .count();
+    Value::obj(vec![
+        ("id", Value::from(conv.id.clone())),
+        ("title", Value::from(conv.title.clone())),
+        ("created_at", Value::from(conv.created_at)),
+        ("updated_at", Value::from(conv.updated_at)),
+        ("message_count", Value::from(conv.messages.len())),
+        ("last_preview", Value::from(last_preview)),
+        ("undelivered_count", Value::from(undelivered_count)),
+    ])
+}
+
+/// Full conversation including messages (panel GET-one / create shape).
+pub fn chat_conversation_json(conv: &ChatConversation) -> Value {
+    let mut value = chat_conversation_meta_json(conv);
+    value.set(
+        "messages",
+        Value::Arr(conv.messages.iter().map(chat_message_json).collect()),
+    );
+    value
+}
+
+/// Metadata list, most recently updated first.
+pub fn chat_conversations_meta_json(chats: &[ChatConversation]) -> Value {
+    let mut sorted: Vec<&ChatConversation> = chats.iter().collect();
+    sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Value::Arr(sorted.iter().map(|c| chat_conversation_meta_json(c)).collect())
+}
+
+fn chats_to_json(chats: &[ChatConversation]) -> Value {
+    Value::Arr(
+        chats
+            .iter()
+            .map(|conv| {
+                Value::obj(vec![
+                    ("id", Value::from(conv.id.clone())),
+                    ("title", Value::from(conv.title.clone())),
+                    ("created_at", Value::from(conv.created_at)),
+                    ("updated_at", Value::from(conv.updated_at)),
+                    (
+                        "messages",
+                        Value::Arr(conv.messages.iter().map(chat_message_json).collect()),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Parse + sanitize a chats.json value: unknown roles / id-less entries
+/// are dropped, text and titles are capped, and the conversation /
+/// message caps keep the most recent entries. Anything that is not a
+/// JSON array is an error (the caller quarantines the file).
+fn chats_from_json(value: &Value) -> Result<Vec<ChatConversation>, String> {
+    let items = value.as_arr().ok_or("chats.json is not an array")?;
+    let mut chats: Vec<ChatConversation> = Vec::new();
+    for item in items {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if chats.iter().any(|c: &ChatConversation| c.id == id) {
+            continue;
+        }
+        let mut messages: Vec<ChatMessage> = Vec::new();
+        if let Some(msgs) = item.get("messages").and_then(|v| v.as_arr()) {
+            for m in msgs {
+                let (Some(mid), Some(role), Some(text)) = (
+                    m.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
+                    m.get("role").and_then(|v| v.as_str()),
+                    m.get("text").and_then(|v| v.as_str()),
+                ) else {
+                    continue;
+                };
+                if role != "user" && role != "muse" {
+                    continue;
+                }
+                messages.push(ChatMessage {
+                    id: mid.to_string(),
+                    role: role.to_string(),
+                    text: text.chars().take(CHAT_MAX_TEXT_CHARS).collect(),
+                    ts: m.get("ts").and_then(|v| v.as_u64()).unwrap_or(0),
+                    delivered: m
+                        .get("delivered")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(role == "muse"),
+                });
+            }
+        }
+        if messages.len() > CHAT_MAX_MESSAGES {
+            messages.drain(0..messages.len() - CHAT_MAX_MESSAGES);
+        }
+        chats.push(ChatConversation {
+            id: id.to_string(),
+            title: truncate_chars(
+                item.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                CHAT_MAX_TITLE_CHARS,
+            ),
+            created_at: item.get("created_at").and_then(|v| v.as_u64()).unwrap_or(0),
+            updated_at: item.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0),
+            messages,
+        });
+    }
+    if chats.len() > CHAT_MAX_CONVERSATIONS {
+        chats.drain(0..chats.len() - CHAT_MAX_CONVERSATIONS);
+    }
+    Ok(chats)
+}
+
+/// Load chats.json from the data dir. A missing file is an empty list.
+/// A corrupt/oversized file is renamed aside (chats.json.corrupt-<ts>,
+/// only when `quarantine` is set — a second launch must not move files
+/// under the running instance) so the next save cannot silently
+/// overwrite the only copy of the history.
+pub fn load_chats(dir: &Path, quarantine: bool) -> Vec<ChatConversation> {
+    let path = dir.join("chats.json");
+    let parsed = std::fs::metadata(&path)
+        .ok()
+        .filter(|m| m.len() <= 128 * 1024 * 1024)
+        .and_then(|_| std::fs::read_to_string(&path).ok())
+        .and_then(|s| crate::json::parse(&s).ok())
+        .and_then(|v| chats_from_json(&v).ok());
+    match parsed {
+        Some(chats) => chats,
+        None => {
+            if quarantine && path.exists() {
+                let aside = dir.join(format!("chats.json.corrupt-{}", now_ms()));
+                let _ = std::fs::rename(&path, &aside);
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// Atomically persist chats.json (tmp + sync + rename, like config).
+pub fn save_chats_to(dir: &Path, chats: &[ChatConversation]) -> std::io::Result<()> {
+    let tmp = dir.join(format!("chats.json.tmp-{}", hex_encode(&random_vec(6))));
+    let target = dir.join("chats.json");
+    let write_result = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(chats_to_json(chats).to_string().as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &target)
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_result
+}
+
 pub struct Pending {
     pub id: String,
     pub method: String,
@@ -308,6 +707,9 @@ pub struct State {
     pub relay_preset: String,
     pub roots: Vec<String>,
     pub projects: Vec<Project>,
+    /// Panel <-> Muse chat conversations (persisted to chats.json on
+    /// every mutation; see the chat section above).
+    pub chats: Vec<ChatConversation>,
     pub clients: Vec<Client>,
     pub pending: HashMap<String, Pending>,
     pub pairing: Option<Pairing>,
@@ -769,6 +1171,7 @@ impl Shared {
             relay_preset: "custom".to_string(),
             roots: Vec::new(),
             projects: Vec::new(),
+            chats: Vec::new(),
             clients: Vec::new(),
             pending: HashMap::new(),
             pairing: None,
@@ -966,6 +1369,10 @@ impl Shared {
         if let Some(token) = env_var("MUSEDESK_RELAY_TOKEN", "2BDESK_RELAY_TOKEN") {
             state.relay_token = token;
         }
+
+        // Chat conversations (own file; quarantines a corrupt copy
+        // only on the owning launch, like the config save).
+        state.chats = load_chats(&dir, save_on_load);
 
         // Audit log: load tail + last hash
         let audit_path = dir.join("audit.log");
@@ -1344,6 +1751,119 @@ impl Shared {
         }
     }
 
+    // ---- chat (panel API + envelope commands share these) ----
+
+    /// Run a chat mutation transactionally: mutate a clone, persist it
+    /// to chats.json, and only then swap it in — a failed write leaves
+    /// the in-memory state untouched and surfaces as an error instead
+    /// of a message that vanishes on restart.
+    fn chat_mutate<T>(
+        &self,
+        mutate: impl FnOnce(&mut Vec<ChatConversation>) -> Result<T, ChatError>,
+    ) -> Result<T, ChatError> {
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = st.chats.clone();
+        let out = mutate(&mut next)?;
+        save_chats_to(&self.data_dir, &next)
+            .map_err(|e| chat_err("chat_io", format!("ذخیره گفتگوها ناموفق بود: {}", e)))?;
+        st.chats = next;
+        Ok(out)
+    }
+
+    /// Conversation metadata list (most recently updated first).
+    pub fn chat_list(&self) -> Value {
+        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        chat_conversations_meta_json(&st.chats)
+    }
+
+    /// Full conversation (with messages) by id.
+    pub fn chat_get(&self, conv_id: &str) -> Result<Value, ChatError> {
+        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.chats
+            .iter()
+            .find(|c| c.id == conv_id)
+            .map(chat_conversation_json)
+            .ok_or_else(|| chat_err("chat_not_found", "گفتگو پیدا نشد"))
+    }
+
+    /// Create a conversation; returns the full conversation JSON
+    /// (messages: []).
+    pub fn chat_create(&self, title: Option<&str>) -> Result<Value, ChatError> {
+        let conv = self.chat_mutate(|chats| create_chat_conversation(chats, title, now_ms()))?;
+        Ok(chat_conversation_json(&conv))
+    }
+
+    /// Append a user (panel) or muse (paired client) message; returns
+    /// (message JSON, updated conversation metadata JSON) so callers
+    /// can refresh the auto-title/preview without a second fetch.
+    pub fn chat_append(
+        &self,
+        conv_id: &str,
+        role: &str,
+        text: &str,
+    ) -> Result<(Value, Value), ChatError> {
+        self.chat_mutate(|chats| {
+            let message = append_chat_message(chats, conv_id, role, text, now_ms())?;
+            let meta = chats
+                .iter()
+                .find(|c| c.id == conv_id)
+                .map(chat_conversation_meta_json)
+                .unwrap_or(Value::Null);
+            Ok((chat_message_json(&message), meta))
+        })
+    }
+
+    pub fn chat_delete(&self, conv_id: &str) -> Result<(), ChatError> {
+        self.chat_mutate(|chats| delete_chat_conversation(chats, conv_id))
+    }
+
+    /// Collect undelivered user messages for the paired client and
+    /// mark them delivered (persisted before returning, so a restart
+    /// does not redeliver them). Result:
+    /// {messages: [{conv_id, message}], has_more, server_time}.
+    pub fn chat_poll(
+        &self,
+        since_ts: Option<u64>,
+        limit: usize,
+    ) -> Result<Value, ChatError> {
+        let limit = limit.clamp(1, CHAT_POLL_MAX_BATCH);
+        // Polling is frequent: an empty poll must not rewrite
+        // chats.json (or clone the whole history) every time.
+        let any_pending = {
+            let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            st.chats.iter().any(|conv| {
+                conv.messages.iter().any(|msg| {
+                    msg.role == "user"
+                        && !msg.delivered
+                        && since_ts.map(|since| msg.ts > since).unwrap_or(true)
+                })
+            })
+        };
+        let (collected, has_more) = if any_pending {
+            self.chat_mutate(|chats| Ok(poll_undelivered_chat(chats, since_ts, limit)))?
+        } else {
+            (Vec::new(), false)
+        };
+        Ok(Value::obj(vec![
+            (
+                "messages",
+                Value::Arr(
+                    collected
+                        .iter()
+                        .map(|(conv_id, msg)| {
+                            Value::obj(vec![
+                                ("conv_id", Value::from(conv_id.clone())),
+                                ("message", chat_message_json(msg)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("has_more", Value::from(has_more)),
+            ("server_time", Value::from(now_ms())),
+        ]))
+    }
+
     /// Register a pending approval and block until the user decides or
     /// it expires (90s). The risk assessment is shown in the panel.
     pub fn request_approval(
@@ -1700,6 +2220,218 @@ mod tests {
         assert!(!log.exists());
         assert_eq!(std::fs::read(&rotated).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn chat_create_append_auto_title_and_meta() {
+        let mut chats: Vec<ChatConversation> = Vec::new();
+        let conv = create_chat_conversation(&mut chats, None, 1_000).unwrap();
+        assert_eq!(conv.title, "");
+        assert_eq!(conv.created_at, 1_000);
+
+        let msg = append_chat_message(
+            &mut chats,
+            &conv.id,
+            "user",
+            "  سلام   دنیا\nخط دوم",
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(msg.role, "user");
+        assert!(!msg.delivered);
+        // Auto-title from the first user message, first line only.
+        assert_eq!(chats[0].title, "سلام دنیا");
+        assert_eq!(chats[0].updated_at, 2_000);
+
+        let reply = append_chat_message(&mut chats, &conv.id, "muse", "سلام!", 3_000).unwrap();
+        assert!(reply.delivered);
+        // A later user message does not retitle.
+        append_chat_message(&mut chats, &conv.id, "user", "موضوع تازه", 4_000).unwrap();
+        assert_eq!(chats[0].title, "سلام دنیا");
+
+        let meta = chat_conversation_meta_json(&chats[0]);
+        assert_eq!(meta.get("message_count").unwrap().as_u64(), Some(3));
+        assert_eq!(meta.get("last_preview").unwrap().as_str(), Some("موضوع تازه"));
+        assert_eq!(meta.get("undelivered_count").unwrap().as_u64(), Some(2));
+
+        // Explicit title wins and is trimmed/capped.
+        let titled = create_chat_conversation(&mut chats, Some("  عنوان من  "), 5_000).unwrap();
+        assert_eq!(titled.title, "عنوان من");
+        append_chat_message(&mut chats, &titled.id, "user", "پیام", 6_000).unwrap();
+        assert_eq!(chats[1].title, "عنوان من");
+        // List is most-recently-updated first.
+        let list = chat_conversations_meta_json(&chats);
+        assert_eq!(
+            list.as_arr().unwrap()[0].get("id").unwrap().as_str(),
+            Some(titled.id.as_str())
+        );
+    }
+
+    #[test]
+    fn chat_caps_and_validation() {
+        let mut chats: Vec<ChatConversation> = Vec::new();
+        let conv = create_chat_conversation(&mut chats, None, 1).unwrap();
+
+        // Empty / whitespace-only and over-cap text are rejected, and
+        // exactly-at-cap text is accepted.
+        assert_eq!(
+            append_chat_message(&mut chats, &conv.id, "user", "   ", 2)
+                .unwrap_err()
+                .0,
+            "bad_params"
+        );
+        let too_long = "x".repeat(CHAT_MAX_TEXT_CHARS + 1);
+        assert_eq!(
+            append_chat_message(&mut chats, &conv.id, "user", &too_long, 2)
+                .unwrap_err()
+                .0,
+            "chat_text_too_long"
+        );
+        let at_cap = "x".repeat(CHAT_MAX_TEXT_CHARS);
+        assert!(append_chat_message(&mut chats, &conv.id, "user", &at_cap, 2).is_ok());
+
+        // Unknown conversation / bad role.
+        assert_eq!(
+            append_chat_message(&mut chats, "nope", "user", "hi", 3)
+                .unwrap_err()
+                .0,
+            "chat_not_found"
+        );
+        assert_eq!(
+            append_chat_message(&mut chats, &conv.id, "system", "hi", 3)
+                .unwrap_err()
+                .0,
+            "bad_params"
+        );
+        assert_eq!(
+            delete_chat_conversation(&mut chats, "nope").unwrap_err().0,
+            "chat_not_found"
+        );
+
+        // Message cap: fill to the cap, next append is rejected and
+        // history is not silently dropped.
+        while chats[0].messages.len() < CHAT_MAX_MESSAGES {
+            let n = chats[0].messages.len();
+            chats[0].messages.push(ChatMessage {
+                id: format!("m{}", n),
+                role: "user".into(),
+                text: "x".into(),
+                ts: n as u64,
+                delivered: true,
+            });
+        }
+        assert_eq!(
+            append_chat_message(&mut chats, &conv.id, "muse", "hi", 9)
+                .unwrap_err()
+                .0,
+            "chat_message_limit"
+        );
+        assert_eq!(chats[0].messages.len(), CHAT_MAX_MESSAGES);
+
+        // Conversation cap.
+        let mut many: Vec<ChatConversation> = Vec::new();
+        for i in 0..CHAT_MAX_CONVERSATIONS {
+            create_chat_conversation(&mut many, None, i as u64).unwrap();
+        }
+        assert_eq!(
+            create_chat_conversation(&mut many, None, 999).unwrap_err().0,
+            "chat_conversation_limit"
+        );
+        // Deleting frees a slot.
+        let first = many[0].id.clone();
+        delete_chat_conversation(&mut many, &first).unwrap();
+        assert!(create_chat_conversation(&mut many, None, 1000).is_ok());
+    }
+
+    #[test]
+    fn chat_poll_marks_delivered_and_honours_since_and_limit() {
+        let mut chats: Vec<ChatConversation> = Vec::new();
+        let a = create_chat_conversation(&mut chats, None, 100).unwrap();
+        let b = create_chat_conversation(&mut chats, None, 100).unwrap();
+        append_chat_message(&mut chats, &a.id, "user", "a1", 1_000).unwrap();
+        append_chat_message(&mut chats, &b.id, "user", "b1", 2_000).unwrap();
+        append_chat_message(&mut chats, &a.id, "muse", "reply", 3_000).unwrap();
+        append_chat_message(&mut chats, &a.id, "user", "a2", 4_000).unwrap();
+
+        // since_ts is exclusive and leaves older messages pending.
+        let (got, has_more) = poll_undelivered_chat(&mut chats, Some(2_000), 100);
+        assert!(!has_more);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, a.id);
+        assert_eq!(got[0].1.text, "a2");
+        assert!(got[0].1.delivered);
+
+        // Unfiltered poll returns the rest oldest-first (muse replies
+        // are never polled), then nothing is left.
+        let (got, _) = poll_undelivered_chat(&mut chats, None, 100);
+        assert_eq!(
+            got.iter().map(|(_, m)| m.text.as_str()).collect::<Vec<_>>(),
+            vec!["a1", "b1"]
+        );
+        let (got, has_more) = poll_undelivered_chat(&mut chats, None, 100);
+        assert!(got.is_empty() && !has_more);
+
+        // Limit batches and reports has_more.
+        for i in 0..5 {
+            append_chat_message(&mut chats, &b.id, "user", &format!("n{}", i), 5_000 + i)
+                .unwrap();
+        }
+        let (got, has_more) = poll_undelivered_chat(&mut chats, None, 2);
+        assert_eq!(got.len(), 2);
+        assert!(has_more);
+        let (got, has_more) = poll_undelivered_chat(&mut chats, None, 100);
+        assert_eq!(got.len(), 3);
+        assert!(!has_more);
+    }
+
+    #[test]
+    fn chat_persistence_roundtrip_and_corrupt_quarantine() {
+        let dir = std::env::temp_dir().join(format!(
+            "musedesk-chat-test-{}",
+            hex_encode(&random_vec(6))
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Missing file -> empty.
+        assert!(load_chats(&dir, true).is_empty());
+
+        let mut chats: Vec<ChatConversation> = Vec::new();
+        let conv = create_chat_conversation(&mut chats, None, 1_000).unwrap();
+        append_chat_message(&mut chats, &conv.id, "user", "سلام «دنیا»", 2_000).unwrap();
+        append_chat_message(&mut chats, &conv.id, "muse", "پاسخ", 3_000).unwrap();
+        save_chats_to(&dir, &chats).unwrap();
+        let loaded = load_chats(&dir, true);
+        assert_eq!(loaded, chats);
+        // On-disk shape is the documented array.
+        let raw = std::fs::read_to_string(dir.join("chats.json")).unwrap();
+        let value = crate::json::parse(&raw).unwrap();
+        let first = &value.as_arr().unwrap()[0];
+        assert_eq!(first.get("title").unwrap().as_str(), Some("سلام «دنیا»"));
+        assert_eq!(
+            first.get("messages").unwrap().as_arr().unwrap()[0]
+                .get("delivered")
+                .unwrap()
+                .as_bool(),
+            Some(false)
+        );
+
+        // Corrupt file: quarantined aside, empty list, original kept.
+        std::fs::write(dir.join("chats.json"), b"{not json").unwrap();
+        assert!(load_chats(&dir, true).is_empty());
+        assert!(!dir.join("chats.json").exists());
+        let quarantined = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with("chats.json.corrupt-"));
+        assert!(quarantined);
+
+        // Without quarantine (second launch) the file is left alone.
+        std::fs::write(dir.join("chats.json"), b"[{\"id\":1}]").unwrap();
+        // id is not a string -> entry dropped, file itself parses.
+        assert!(load_chats(&dir, false).is_empty());
+        assert!(dir.join("chats.json").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

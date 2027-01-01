@@ -62,6 +62,42 @@ effect within 30 seconds. The legacy anonymous token route
 it has no identity, and a leaked legacy token reaches every mailbox
 under that token, which is why new setups should use an API key.
 
+## Direct chat and the phone app (since 0.3.2)
+
+The panel's direct chat and the phone app (PWA) served by the relay
+at `/app` add new ways to reach the same agent; they do not add a
+new trust path around it.
+
+- The phone is its **own paired client**: it pairs with a one-time
+  code shown in the panel and approved locally on the PC, gets its
+  own identity and key (it never reuses the Muse client's), and
+  the owner assigns its access tier (observe/act/trusted) like any
+  other client's. The agent enforces that tier on every request
+  from the phone, dangerous actions still need local approval on
+  the PC — the phone cannot approve its own requests — and revoke
+  and emergency stop apply to it exactly as to other clients.
+- The phone's client key is stored in the phone browser's
+  `localStorage`, not in a hardware keystore or a DPAPI-style
+  vault. Anyone who can use that browser profile on an unlocked
+  phone can act as that paired client within its tier, and
+  clearing the browser's site data destroys the key (the phone
+  must pair again). Treat an unlocked phone with the app paired
+  like a logged-in session: lock the phone, keep the phone's tier
+  no higher than needed, and revoke its pairing from the panel if
+  the phone is lost.
+- Because the relay serves the `/app` code, using the phone app
+  also means trusting that relay origin to serve honest code: a
+  compromised or malicious relay could serve a modified app that
+  tries to read the key out of `localStorage`, even though it
+  still cannot read or forge the end-to-end-encrypted envelopes
+  of an honest client. Only pair the phone through a relay you
+  trust to serve the app.
+- Panel chat is not a live channel to Muse: messages are picked
+  up when the Muse-side client polls the relay, and replies come
+  back the same way. Nothing about chat changes approvals — work
+  Muse does on the PC as a result of a chat message goes through
+  the same tiers and local confirmation as any other request.
+
 ## Secure update
 
 - Downloads come only from the project's GitHub releases: the
@@ -101,4 +137,6 @@ only; approved commands run unsandboxed as the Windows user;
 hand-rolled, test-vector-pinned cryptography (SHA-256/HKDF/
 ChaCha20-Poly1305/X25519, plus SHA-512/BLAKE2b-512/Ed25519 verify in
 the updater) without an independent audit; device keys/tokens are
-DPAPI-encrypted on Windows where available.
+DPAPI-encrypted on Windows where available, while the phone app's
+client key sits in the phone browser's `localStorage` and the
+`/app` code is only as trustworthy as the relay origin serving it.

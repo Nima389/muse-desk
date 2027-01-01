@@ -28,7 +28,11 @@ fn classify(method: &str) -> Option<Class> {
         // Observe is deliberately narrow: no file contents, no audit log,
         // no terminal output. Those need Act or higher.
         "ping" | "agent.status" | "system.info" | "process.list" | "window.list"
-        | "ports.list" | "project.list" => Class::Observe,
+        | "ports.list" | "project.list"
+        // Chat with the local panel user: no PC effect beyond the
+        // agent's own chats.json, so a paired client at any tier may
+        // list/poll/reply. Still audited (see execute).
+        | "chat.list" | "chat.poll" | "chat.reply" | "chat.history" | "chat.send_user" => Class::Observe,
         "app.open" | "url.open" | "notify.send" | "clipboard.write" | "project.open"
         | "window.focus" | "terminal.write" | "terminal.kill" | "terminal.list"
         | "terminal.poll" | "file.list" | "file.read" | "file.hash" | "file.sha256"
@@ -168,6 +172,26 @@ fn summary(method: &str, params: &Value) -> String {
         "update.apply" => {
             "دانلود، تأیید هش و نصب نسخه تازه Muse Desk از گیت‌هاب و ری‌استارت آن".to_string()
         }
+        // Chat audit summaries carry ids/counts only, never message text.
+        "chat.list" => "فهرست گفتگوهای چت پنل".to_string(),
+        "chat.poll" => format!(
+            "دریافت پیام‌های خوانده‌نشده چت (since_ts: {})",
+            params
+                .get("since_ts")
+                .and_then(|v| v.as_u64())
+                .map(|ts| ts.to_string())
+                .unwrap_or_else(|| "-".to_string())
+        ),
+        "chat.reply" => format!(
+            "پاسخ چت در گفتگوی {} ({} نویسه)",
+            s("conv_id"),
+            s("text").chars().count()
+        ),
+        "chat.history" => format!("تاریخچه گفتگوی چت {}", s("conv_id")),
+        "chat.send_user" => format!(
+            "پیام کاربر در چت ({} نویسه)",
+            s("text").chars().count()
+        ),
         _ => method.to_string(),
     }
 }
@@ -362,8 +386,18 @@ pub fn execute(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &V
     }
     let result = dispatch(shared, fingerprint, method, params);
     match &result {
-        Ok(_) => {
-            if class != Class::Observe {
+        Ok(value) => {
+            // Observe reads are not audited, except chat.*: listing,
+            // collecting or answering the user's panel messages is
+            // logged. An empty chat.poll is the one exception — a
+            // polling client would otherwise flood the audit log.
+            let empty_poll = method == "chat.poll"
+                && value
+                    .get("messages")
+                    .and_then(|m| m.as_arr())
+                    .map(|m| m.is_empty())
+                    .unwrap_or(true);
+            if (class != Class::Observe || method.starts_with("chat.")) && !empty_poll {
                 shared.audit(method, "executed", &summary(method, params));
             }
         }
@@ -717,6 +751,77 @@ fn dispatch(shared: &Arc<Shared>, fingerprint: &str, method: &str, params: &Valu
                 .ok_or_else(|| err("not_found", format!("تسک {} برای این پروژه تعریف نشده است", task)))?;
             let timeout = params.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(120_000);
             run_shell(&command, default_shell(), Path::new(&project.path), timeout)
+        }
+        // ---- chat with the local panel user (Observe, audited) ----
+        "chat.list" => Ok(Value::obj(vec![(
+            "conversations",
+            shared.chat_list(),
+        )])),
+        "chat.poll" => {
+            // {since_ts?, limit?}: undelivered user messages across
+            // conversations, oldest first, marked delivered as they
+            // are collected. since_ts (epoch ms, exclusive) skips
+            // older pending messages without marking them. limit is
+            // clamped to 1..=100; has_more means poll again.
+            let since_ts = match params.get("since_ts") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .ok_or_else(|| err("bad_params", "since_ts باید عدد باشد"))?,
+                ),
+            };
+            let limit = match params.get("limit") {
+                None | Some(Value::Null) => crate::state::CHAT_POLL_MAX_BATCH,
+                Some(v) => v
+                    .as_u64()
+                    .ok_or_else(|| err("bad_params", "limit باید عدد باشد"))?
+                    as usize,
+            };
+            shared.chat_poll(since_ts, limit)
+        }
+        "chat.reply" => {
+            // {conv_id, text}: appends role "muse". Unknown
+            // conversation -> chat_not_found.
+            let conv_id = params
+                .get("conv_id")
+                .or_else(|| params.get("conversation_id"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| err("bad_params", "پارامتر conv_id لازم است"))?;
+            let text = param_str(params, "text")?;
+            let (message, conversation) = shared.chat_append(conv_id, "muse", text)?;
+            Ok(Value::obj(vec![
+                ("message", message),
+                ("conversation", conversation),
+            ]))
+        }
+        "chat.history" => {
+            // {conv_id}: full conversation; does NOT mark delivered
+            // (phone app reading history must not steal Muse's poll).
+            let conv_id = params
+                .get("conv_id")
+                .or_else(|| params.get("conversation_id"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| err("bad_params", "پارامتر conv_id لازم است"))?;
+            let conversation = shared.chat_get(conv_id)?;
+            Ok(Value::obj(vec![("conversation", conversation)]))
+        }
+        "chat.send_user" => {
+            // {conv_id|null, text}: appends role "user" (phone app);
+            // null/absent conv_id creates a new conversation.
+            let text = param_str(params, "text")?;
+            let conv_id = match params.get("conv_id").and_then(|v| v.as_str()) {
+                Some(id) if !id.is_empty() => id.to_string(),
+                _ => {
+                    let conv = shared.chat_create(None)?;
+                    conv.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string()
+                }
+            };
+            let (message, conversation) = shared.chat_append(&conv_id, "user", text)?;
+            Ok(Value::obj(vec![
+                ("conv_id", Value::Str(conv_id)),
+                ("message", message),
+                ("conversation", conversation),
+            ]))
         }
         "audit.tail" => {
             let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
@@ -1560,6 +1665,11 @@ mod tests {
         ] {
             assert_eq!(classify(method), Some(Class::Confirm), "{}", method);
         }
+        // Panel chat is Observe (paired client only, no PC effect).
+        for method in ["chat.list", "chat.poll", "chat.reply", "chat.history", "chat.send_user"] {
+            assert_eq!(classify(method), Some(Class::Observe), "{}", method);
+        }
+        assert_eq!(classify("chat.delete"), None);
         assert_eq!(classify("nope"), None);
     }
 

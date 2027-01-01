@@ -20,6 +20,8 @@
 //   POST|GET /v1/mailbox/{64hex}/messages   Bearer mdr1 token / MASTER_TOKEN
 //
 //   GET  /                                  account portal (fa/RTL)
+//   GET  /app                               phone PWA (fa/RTL, see app.mjs)
+//   GET  /app/manifest.webmanifest|sw.js|icon.svg   PWA assets
 //   GET  /healthz                           -> {ok, service, accounts}
 //   POST /api/auth/register|login|logout|password
 //   GET|POST /api/keys, POST /api/keys/<id>/revoke
@@ -47,6 +49,9 @@ import {
   sha256Hex, randomHex, mailboxDoName, sameOriginOk,
 } from './auth.mjs';
 import { PORTAL_HTML, PORTAL_CSP } from './portal.mjs';
+import {
+  APP_HTML, APP_CSP, APP_MANIFEST, APP_SW_JS, APP_ICON_SVG,
+} from './app.mjs';
 
 const mailboxLimiter = new RateLimiter(600); // legacy, per IP
 const tokenLimiter = new RateLimiter(10); // legacy token mint, per IP
@@ -513,6 +518,59 @@ export default {
           'x-content-type-options': 'nosniff',
           'referrer-policy': 'no-referrer',
           'content-security-policy': PORTAL_CSP,
+        },
+      });
+    }
+    // Phone PWA (app.mjs): static shell only. The phone pairs as its
+    // own client and talks to the keyed mailbox API like any other
+    // client; these routes hold no secrets and need no auth.
+    if (url.pathname === '/app' || url.pathname === '/app/') {
+      if (request.method !== 'GET') return fail(405, 'method_not_allowed');
+      return new Response(APP_HTML, {
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          'content-security-policy': APP_CSP,
+        },
+      });
+    }
+    if (url.pathname === '/app/manifest.webmanifest') {
+      if (request.method !== 'GET') return fail(405, 'method_not_allowed');
+      return new Response(JSON.stringify(APP_MANIFEST), {
+        headers: {
+          'content-type': 'application/manifest+json; charset=utf-8',
+          'cache-control': 'public, max-age=3600',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+        },
+      });
+    }
+    if (url.pathname === '/app/sw.js') {
+      if (request.method !== 'GET') return fail(405, 'method_not_allowed');
+      return new Response(APP_SW_JS, {
+        headers: {
+          'content-type': 'text/javascript; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          'content-security-policy': "default-src 'none'",
+          // The page lives at /app (no trailing slash), outside the
+          // script's default /app/ scope; this widens it to /app.
+          'service-worker-allowed': '/',
+        },
+      });
+    }
+    if (url.pathname === '/app/icon.svg') {
+      if (request.method !== 'GET') return fail(405, 'method_not_allowed');
+      return new Response(APP_ICON_SVG, {
+        headers: {
+          'content-type': 'image/svg+xml; charset=utf-8',
+          'cache-control': 'public, max-age=86400',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          'content-security-policy': "default-src 'none'; sandbox",
         },
       });
     }

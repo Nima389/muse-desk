@@ -1,6 +1,6 @@
 # Muse Desk Relay
 
-Blind in-memory mailbox relay for Muse Desk (version 0.3.1). The relay
+Blind in-memory mailbox relay for Muse Desk (version 0.3.2). The relay
 stores and forwards opaque encrypted envelopes between the Muse-side client
 (`musedesk-client`) and the Windows desktop agent. **It cannot see command
 or response contents** — payloads are end-to-end encrypted (X25519 +
@@ -74,7 +74,7 @@ relay token. Guidance for that preset:
   longest available option); if the relay sleeps, re-running the notebook's
   deployment block restarts it. Queued envelopes are in memory only and are
   lost on restart — peers detect this via sequence numbers and re-send.
-- `GET /healthz` → `{ok:true, service:"musedesk-relay", version:"0.3.1"}`
+- `GET /healthz` → `{ok:true, service:"musedesk-relay", version:"0.3.2"}`
   is the wake/verify check for the preset.
 - A public preset operator sees the same metadata any relay sees (mailbox
   ids, timing, sizes, IPs) but never plaintext. For maximum privacy, run
@@ -90,7 +90,7 @@ GET  /v1/mailbox/{id}/messages?wait=25&after={cursor}
   -> 200 {messages:[{cursor, envelope}], cursor}
      long-polls up to `wait` seconds (cap 30) for messages after `cursor`
 
-GET  /healthz -> 200 {ok:true, service:"musedesk-relay", version:"0.3.1"}
+GET  /healthz -> 200 {ok:true, service:"musedesk-relay", version:"0.3.2"}
 ```
 
 - `{id}` is exactly 64 hex characters.

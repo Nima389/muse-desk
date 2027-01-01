@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { createRelayServer, MAX_BODY_BYTES, waitWithRecheck } from '../relay/relay.mjs';
@@ -52,6 +52,8 @@ import {
   v2EpochForSeq,
   exitCodeForError,
   formatErrorJson,
+  parseArgs,
+  formatChatPoll,
   RpcError,
   V2_C2A_AAD,
   V2_A2C_AAD,
@@ -77,18 +79,22 @@ async function startRelay(options = {}) {
   };
 }
 
-function runCli(args, statePath, extraEnv = {}) {
+function runCli(args, statePath, extraEnv = {}, input = undefined) {
   return new Promise((resolve) => {
     const env = { ...process.env, MUSEDESK_CLIENT_STATE: statePath, ...extraEnv };
     if (!('2BDESK_CLIENT_STATE' in extraEnv)) delete env['2BDESK_CLIENT_STATE'];
-    execFile(
-      process.execPath,
-      [CLIENT_PATH, ...args],
-      { env },
-      (error, stdout, stderr) => {
-        resolve({ code: error ? error.code : 0, stdout, stderr });
-      },
-    );
+    // spawn + stdin.end: execFile's `input` option does not reliably
+    // close the child's stdin (chat reply --text - would hang).
+    const child = spawn(process.execPath, [CLIENT_PATH, ...args], { env });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (error) => resolve({ code: error.code ?? 1, stdout, stderr }));
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.stdin.end(input);
   });
 }
 
@@ -241,7 +247,7 @@ test('relay: healthz, token auth, size cap, mailbox roundtrip, long-poll', async
   assert.deepEqual(await res.json(), {
     ok: true,
     service: 'musedesk-relay',
-    version: '0.3.1',
+    version: '0.3.2',
   });
 
   // Mailbox routes require the token.
@@ -316,6 +322,7 @@ class FakeAgent {
     this.files = new Map(); // remote path -> Buffer
     this.envelopeVersions = [];
     this.methods = [];
+    this.chatCalls = []; // {method, params} for chat.* commands
     this.stopped = false;
     this.error = null;
     this.seqOut = 0; // last response seq used
@@ -639,6 +646,30 @@ class FakeAgent {
         });
       case 'update.apply':
         return respond(true, { applied: false, reason: 'already current' });
+      case 'chat.poll':
+        this.chatCalls.push({ method: command.method, params: command.params });
+        return respond(true, {
+          messages: [
+            {
+              conv_id: 'conv-1',
+              title: 'Greeting',
+              text: 'Hello from the user',
+              ts: 1767225600000, // 2026-01-01T00:00:00.000Z
+            },
+            { conv_id: 'conv-2', text: 'Second message', ts: 1767225660 }, // unix seconds
+          ],
+        });
+      case 'chat.list':
+        this.chatCalls.push({ method: command.method, params: command.params });
+        return respond(true, {
+          conversations: [
+            { id: 'conv-1', title: 'Greeting', updated_at: 1767225600000 },
+            { id: 'conv-2', title: 'Second', updated_at: 1767225660000 },
+          ],
+        });
+      case 'chat.reply':
+        this.chatCalls.push({ method: command.method, params: command.params });
+        return respond(true, { ok: true, conv_id: command.params.conv_id });
       default:
         return respond(false, {
           code: 'unknown_method',
@@ -733,7 +764,7 @@ test('end to end: CLI pair, call, shell, status, stale-seq rejection, whoami', a
   assert.equal(whoami.seq_out, 10);
   assert.equal(whoami.seq_in, 10);
   assert.equal(whoami.last_protocol, 1); // v1 agent: hello fell back
-  assert.equal(whoami.client_version, '0.3.1');
+  assert.equal(whoami.client_version, '0.3.2');
 
   assert.equal(agent.error, null);
 });
@@ -1454,4 +1485,142 @@ test('timeout carries command_id/may_have_executed; cached duplicate handled (A5
   assert.match(parsed.error.retry_hint, /Do not blindly retry/);
   assert.ok(parsed.error.retry_hint.includes(parsed.error.command_id));
   assert.equal(agent.methods.filter((m) => m === 'never.test').length, 1);
+});
+
+test('chat arg parsing: --since/--conv/--text, stdin marker, bad values', () => {
+  let parsed = parseArgs(['poll', '--since', '1767225600000', '--json', '--timeout', '15']);
+  assert.deepEqual(parsed.positionals, ['poll']);
+  assert.equal(parsed.options.since, 1767225600000);
+  assert.equal(parsed.options.json, true);
+  assert.equal(parsed.options.timeout, 15);
+
+  // ISO --since converts to unix milliseconds; no --since stays unset.
+  parsed = parseArgs(['poll', '--since', '2026-01-01T00:00:00.000Z']);
+  assert.equal(parsed.options.since, 1767225600000);
+  assert.equal(parseArgs(['poll']).options.since, undefined);
+
+  parsed = parseArgs(['reply', '--conv', 'conv-1', '--text', 'hello world']);
+  assert.deepEqual(parsed.positionals, ['reply']);
+  assert.equal(parsed.options.conv, 'conv-1');
+  assert.equal(parsed.options.text, 'hello world');
+
+  // --text - is the stdin marker, kept verbatim for main() to resolve.
+  parsed = parseArgs(['reply', '--conv', 'conv-1', '--text', '-']);
+  assert.equal(parsed.options.text, '-');
+
+  assert.throws(() => parseArgs(['poll', '--since', 'not-a-date']), /--since must be/);
+  assert.throws(() => parseArgs(['poll', '--since', '-5']), /--since must be/);
+  assert.throws(() => parseArgs(['reply', '--conv', 'conv-1', '--text']), /--text requires a value/);
+  assert.throws(() => parseArgs(['reply', '--text', 'hi', '--conv']), /--conv requires a value/);
+});
+
+test('chat poll formatting: conv id, title, text, time; empty; raw fallback', () => {
+  assert.equal(
+    formatChatPoll({
+      messages: [
+        { conv_id: 'conv-1', title: 'Greeting', text: 'Hello', ts: 1767225600000 },
+        { conv_id: 'conv-2', text: 'No title here', ts: 1767225660 }, // unix seconds
+      ],
+    }),
+    '2 pending messages:\n\n' +
+      '[conv-1] Greeting — 2026-01-01T00:00:00.000Z\nHello\n\n' +
+      '[conv-2] — 2026-01-01T00:01:00.000Z\nNo title here',
+  );
+  assert.equal(formatChatPoll({ messages: [] }), 'No pending messages.');
+  assert.equal(formatChatPoll([]), 'No pending messages.');
+  // Bare array and nested-conversation shapes read the same way.
+  assert.match(
+    formatChatPoll([{ conversation_id: 'c9', message: 'hi', created_at: '2026-01-01' }]),
+    /\[c9\] — 2026-01-01\nhi/,
+  );
+  assert.match(
+    formatChatPoll({
+      conversations: [{ id: 'c1', title: 'T', messages: [{ text: 'nested', ts: 1767225600000 }] }],
+    }),
+    /\[c1\] T — 2026-01-01T00:00:00\.000Z\nnested/,
+  );
+  // Unrecognized shapes are shown as raw JSON, never hidden.
+  assert.equal(formatChatPoll({ unexpected: 1 }), '{\n  "unexpected": 1\n}');
+});
+
+test('chat CLI: poll human/--json/--since, list, reply, reply via stdin, errors', async (t) => {
+  const { agent, statePath } = await pairedSetup(t, { v2: false });
+
+  // Help documents the exact chat syntax.
+  let run = await runCli(['--help'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stdout, /chat poll \[--since TS\] \[--json\]/);
+  assert.match(run.stdout, /chat list/);
+  assert.match(run.stdout, /chat reply --conv ID --text "\.\.\."/);
+  assert.match(run.stdout, /--text - reads the reply text from stdin/);
+
+  // poll: human-readable by default, params {} without --since.
+  run = await runCli(['chat', 'poll', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stdout, /2 pending messages:/);
+  assert.match(run.stdout, /\[conv-1\] Greeting — 2026-01-01T00:00:00\.000Z\nHello from the user/);
+  assert.match(run.stdout, /\[conv-2\] — 2026-01-01T00:01:00\.000Z\nSecond message/);
+  assert.deepEqual(agent.chatCalls.at(-1), { method: 'chat.poll', params: {} });
+
+  // poll --json: raw result; --since is passed through as a number.
+  run = await runCli(['chat', 'poll', '--since', '1767225600000', '--json', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  const pollRaw = JSON.parse(run.stdout);
+  assert.equal(pollRaw.messages.length, 2);
+  assert.equal(pollRaw.messages[0].conv_id, 'conv-1');
+  assert.deepEqual(agent.chatCalls.at(-1), {
+    method: 'chat.poll',
+    params: { since: 1767225600000 },
+  });
+
+  // list: chat.list {}, JSON stdout like the other commands.
+  run = await runCli(['chat', 'list', '--timeout', '15'], statePath);
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).conversations.length, 2);
+  assert.deepEqual(agent.chatCalls.at(-1), { method: 'chat.list', params: {} });
+
+  // reply: chat.reply {conv_id, text}.
+  run = await runCli(
+    ['chat', 'reply', '--conv', 'conv-1', '--text', 'Reply text', '--timeout', '15'],
+    statePath,
+  );
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { ok: true, conv_id: 'conv-1' });
+  assert.deepEqual(agent.chatCalls.at(-1), {
+    method: 'chat.reply',
+    params: { conv_id: 'conv-1', text: 'Reply text' },
+  });
+
+  // reply --text -: text from stdin, one trailing newline stripped.
+  run = await runCli(
+    ['chat', 'reply', '--conv', 'conv-2', '--text', '-', '--timeout', '15'],
+    statePath,
+    {},
+    'Piped reply\nsecond line\n',
+  );
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(agent.chatCalls.at(-1), {
+    method: 'chat.reply',
+    params: { conv_id: 'conv-2', text: 'Piped reply\nsecond line' },
+  });
+
+  // Argument errors: non-zero exit, nothing sent to the agent.
+  const callsBefore = agent.chatCalls.length;
+  run = await runCli(['chat', 'reply', '--text', 'hi'], statePath);
+  assert.notEqual(run.code, 0);
+  assert.match(run.stderr, /chat reply requires --conv <id>/);
+  run = await runCli(['chat', 'reply', '--conv', 'conv-1'], statePath);
+  assert.notEqual(run.code, 0);
+  assert.match(run.stderr, /chat reply requires --text/);
+  run = await runCli(['chat', 'reply', '--conv', 'conv-1', '--text', '   '], statePath);
+  assert.notEqual(run.code, 0);
+  assert.match(run.stderr, /non-empty --text/);
+  run = await runCli(['chat', 'bogus'], statePath);
+  assert.notEqual(run.code, 0);
+  assert.match(run.stderr, /chat requires \\"poll\\", \\"list\\", or \\"reply\\"/);
+  run = await runCli(['chat', 'poll', '--since', 'bogus'], statePath);
+  assert.notEqual(run.code, 0);
+  assert.match(run.stderr, /--since must be/);
+  assert.equal(agent.chatCalls.length, callsBefore);
+  assert.equal(agent.error, null);
 });

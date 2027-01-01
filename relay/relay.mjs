@@ -26,7 +26,7 @@
 // ~4 requests per 512KiB chunk across both peers),
 // RELAY_MAILBOX_RATE_LIMIT_PER_MIN (per-mailbox request cap, default 1200).
 //
-// Version 0.3.1. Mailbox ids are opaque 64-hex strings: both the legacy
+// Version 0.3.2. Mailbox ids are opaque 64-hex strings: both the legacy
 // 2bdesk-labelled derivations and the musedesk-labelled v2 derivations
 // produce ids of exactly that shape, and both are accepted. Envelopes are
 // stored as opaque JSON regardless of their inner protocol version (v1 or
@@ -49,7 +49,7 @@ export const MAX_TOTAL_MESSAGES = 20000;
 export const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 export const MAX_MAILBOX_BYTES = 16 * 1024 * 1024;
 export const MAX_WAITERS_PER_MAILBOX = 20;
-export const RELAY_VERSION = '0.3.1';
+export const RELAY_VERSION = '0.3.2';
 export const DEFAULT_MAILBOX_RATE_LIMIT_PER_MIN = 1200;
 
 const MAILBOX_ROUTE = /^\/v1\/mailbox\/([^/]+)\/messages$/;

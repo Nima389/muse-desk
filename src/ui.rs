@@ -188,6 +188,7 @@ fn respond(stream: &mut std::net::TcpStream, status: u16, content_type: &str, bo
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
+        500 => "Internal Server Error",
         _ => "Error",
     };
     let response = format!(
@@ -306,6 +307,40 @@ fn handle_connection(shared: Arc<Shared>, mut stream: std::net::TcpStream) {
     if req.method == "GET" && path_only == "/api/state" {
         respond_json(&mut stream, 200, &state_json(&shared));
         return;
+    }
+
+    // Chat API (same token + Host/Origin/CSRF guards as every /api/*
+    // route above; the token header itself is the CSRF proof):
+    //   GET    /api/chat/conversations
+    //   POST   /api/chat/conversations              {title?}
+    //   GET    /api/chat/conversations/<id>
+    //   POST   /api/chat/conversations/<id>/messages {text}
+    //   DELETE /api/chat/conversations/<id>
+    if let Some(route) = chat_route(&path_only) {
+        match req.method.as_str() {
+            "GET" => {
+                let (status, value) = handle_chat_get(&shared, &route);
+                respond_json(&mut stream, status, &value);
+                return;
+            }
+            "DELETE" => {
+                let (status, value) = handle_chat_delete(&shared, &route);
+                respond_json(&mut stream, status, &value);
+                return;
+            }
+            "POST" => {
+                let content_type = req.header("content-type").unwrap_or("");
+                if !content_type.to_lowercase().starts_with("application/json") {
+                    respond_json(&mut stream, 400, &error_json("content-type باید application/json باشد"));
+                    return;
+                }
+                let body = json::parse(&req.body).unwrap_or(Value::Obj(vec![]));
+                let (status, value) = handle_chat_post(&shared, &route, &body);
+                respond_json(&mut stream, status, &value);
+                return;
+            }
+            _ => {}
+        }
     }
 
     if req.method == "POST" {
@@ -459,6 +494,138 @@ fn state_json(shared: &Arc<Shared>) -> Value {
             ),
         ),
     ])
+}
+
+/// Parsed /api/chat/... route. Conversation ids are hex, so no
+/// percent-decoding is needed.
+#[derive(Debug, PartialEq)]
+enum ChatRoute {
+    List,
+    One(String),
+    Messages(String),
+}
+
+fn chat_route(path: &str) -> Option<ChatRoute> {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["api", "chat", "conversations"] => Some(ChatRoute::List),
+        ["api", "chat", "conversations", id] if !id.is_empty() => {
+            Some(ChatRoute::One(id.to_string()))
+        }
+        ["api", "chat", "conversations", id, "messages"] if !id.is_empty() => {
+            Some(ChatRoute::Messages(id.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Map a chat storage error to (HTTP status, {ok:false,error,code}).
+fn chat_error_response(err: (String, String)) -> (u16, Value) {
+    let (code, msg) = err;
+    let status = match code.as_str() {
+        "chat_not_found" => 404,
+        "chat_io" => 500,
+        _ => 400,
+    };
+    (
+        status,
+        Value::obj(vec![
+            ("ok", Value::from(false)),
+            ("error", Value::from(msg)),
+            ("code", Value::from(code)),
+        ]),
+    )
+}
+
+fn handle_chat_get(shared: &Arc<Shared>, route: &ChatRoute) -> (u16, Value) {
+    match route {
+        ChatRoute::List => (
+            200,
+            Value::obj(vec![
+                ("ok", Value::from(true)),
+                ("conversations", shared.chat_list()),
+            ]),
+        ),
+        ChatRoute::One(id) => match shared.chat_get(id) {
+            Ok(conversation) => (
+                200,
+                Value::obj(vec![
+                    ("ok", Value::from(true)),
+                    ("conversation", conversation),
+                ]),
+            ),
+            Err(e) => chat_error_response(e),
+        },
+        ChatRoute::Messages(_) => (404, error_json("یافت نشد")),
+    }
+}
+
+fn handle_chat_delete(shared: &Arc<Shared>, route: &ChatRoute) -> (u16, Value) {
+    match route {
+        ChatRoute::One(id) => match shared.chat_delete(id) {
+            Ok(()) => {
+                shared.audit("local.chat", "deleted", id);
+                (200, ok_json())
+            }
+            Err(e) => chat_error_response(e),
+        },
+        _ => (404, error_json("یافت نشد")),
+    }
+}
+
+fn handle_chat_post(shared: &Arc<Shared>, route: &ChatRoute, body: &Value) -> (u16, Value) {
+    match route {
+        ChatRoute::List => {
+            // {title?}: absent/null/empty leaves the title empty and
+            // the first user message auto-titles the conversation.
+            let title = match body.get("title") {
+                None | Some(Value::Null) => None,
+                Some(Value::Str(s)) => Some(s.as_str()),
+                Some(_) => return (400, error_json("title باید متن باشد")),
+            };
+            match shared.chat_create(title) {
+                Ok(conversation) => {
+                    let id = conversation
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    shared.audit("local.chat", "created", &id);
+                    (
+                        200,
+                        Value::obj(vec![
+                            ("ok", Value::from(true)),
+                            ("conversation", conversation),
+                        ]),
+                    )
+                }
+                Err(e) => chat_error_response(e),
+            }
+        }
+        ChatRoute::Messages(id) => {
+            // {text}: appended as role "user", delivered=false until
+            // the paired Muse client collects it via chat.poll.
+            let Some(text) = body.get("text").and_then(|v| v.as_str()) else {
+                return (400, error_json("text لازم است"));
+            };
+            match shared.chat_append(id, "user", text) {
+                Ok((message, conversation)) => {
+                    // Audit the event, never the message text.
+                    shared.audit("local.chat", "message", id);
+                    (
+                        200,
+                        Value::obj(vec![
+                            ("ok", Value::from(true)),
+                            ("message", message),
+                            ("conversation", conversation),
+                        ]),
+                    )
+                }
+                Err(e) => chat_error_response(e),
+            }
+        }
+        ChatRoute::One(_) => (404, error_json("یافت نشد")),
+    }
 }
 
 fn handle_post(shared: &Arc<Shared>, path: &str, body: &Value) -> Result<Value, String> {
@@ -920,6 +1087,25 @@ mod tests {
         // Non-string values are ignored, not a panic.
         let wrong_type = json::parse(r#"{"api_key":42,"token":"legacy"}"#).unwrap();
         assert_eq!(relay_credential_from_body(&wrong_type), "legacy");
+    }
+
+    #[test]
+    fn chat_routes_parse() {
+        assert_eq!(
+            chat_route("/api/chat/conversations"),
+            Some(ChatRoute::List)
+        );
+        assert_eq!(
+            chat_route("/api/chat/conversations/abc123"),
+            Some(ChatRoute::One("abc123".into()))
+        );
+        assert_eq!(
+            chat_route("/api/chat/conversations/abc123/messages"),
+            Some(ChatRoute::Messages("abc123".into()))
+        );
+        assert_eq!(chat_route("/api/chat"), None);
+        assert_eq!(chat_route("/api/chat/conversations/a/b/c"), None);
+        assert_eq!(chat_route("/api/state"), None);
     }
 
     #[test]

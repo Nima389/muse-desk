@@ -87,7 +87,7 @@
 // pairing nonces are stored because the transcript (and therefore every
 // session key and mailbox id) is derived from them.
 //
-// CLI (musedesk-client, version 0.3.1):
+// CLI (musedesk-client, version 0.3.2):
 //   pair --relay URL --code CODE [--name Muse] [--api-key K] [--timeout 120]
 //        (--relay-token T is the legacy alias for --api-key; the relay URL
 //        may carry a path, e.g. https://relay.example.com/k/<key-id>, and
@@ -103,8 +103,15 @@
 //   screenshot [--monitor N|all] [--out file] [--timeout 60] (screen.capture)
 //   monitors [--timeout 60]              (method screen.monitors)
 //   update check|apply [--timeout 60|300] (update.check / update.apply)
+//   chat poll [--since TS] [--json] [--timeout 60]  (chat.poll; pending user
+//        messages printed human-readably, --json prints the raw result)
+//   chat list [--timeout 60]             (chat.list)
+//   chat reply --conv ID --text "..." [--timeout 60]
+//                                        (chat.reply {conv_id, text};
+//                                         --text - reads the text from stdin)
 //   whoami                               (state summary, no secrets)
-//   --json: errors as pure JSON on stderr (default: human line + JSON)
+//   --json: chat poll raw JSON result; errors as pure JSON on stderr
+//        (default: human line + JSON)
 // Exit codes: 0 ok, 1 generic error, 3 correction_requested, 4 denied_by_user.
 
 import crypto from 'node:crypto';
@@ -113,7 +120,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const CLIENT_VERSION = '0.3.1';
+export const CLIENT_VERSION = '0.3.2';
 export const CHUNK_SIZE = 512 * 1024; // 512 KiB file transfer chunks
 export const REKEY_EVERY = 100; // v2 ratchet-lite: rekey every N messages/direction
 export const MAX_CALL_TIMEOUT_SEC = 900;
@@ -1558,6 +1565,9 @@ Usage:
   musedesk-client monitors [--timeout 60]
   musedesk-client update check [--timeout 60]
   musedesk-client update apply [--timeout 300]
+  musedesk-client chat poll [--since TS] [--json] [--timeout 60]
+  musedesk-client chat list [--timeout 60]
+  musedesk-client chat reply --conv ID --text "..." [--timeout 60]
   musedesk-client whoami
   musedesk-client --version
 
@@ -1571,10 +1581,17 @@ Upload/download transfer in 512KiB chunks (file.write_chunk/file.read_chunk)
 and verify the final SHA-256 against file.hash; --timeout is per chunk.
 download --resume continues from the existing local file size.
 screenshot --monitor takes a monitor index or "all" (screen.monitors lists them).
+chat poll calls chat.poll and prints pending user messages human-readably
+(conversation id, title if present, text, time); --since TS (unix
+milliseconds or an ISO date) asks only for messages after TS, and --json
+prints the raw chat.poll result instead. chat list (chat.list) and
+chat reply (chat.reply {conv_id, text}) print JSON like the other commands;
+chat reply --text - reads the reply text from stdin.
 
-Options: --json (errors as pure JSON on stderr), --protocol 1|2 (1 = no v2
-hello), --state PATH, --command-id HEX16 (call/shell/status/monitors/update:
-reuse a timed-out command's id so the agent can dedupe instead of
+Options: --json (chat poll: raw JSON result; errors as pure JSON on stderr),
+--protocol 1|2 (1 = no v2 hello), --state PATH, --command-id HEX16
+(call/shell/status/monitors/update/chat: reuse a timed-out command's id so
+the agent can dedupe instead of
 re-executing; a timeout may mean the command already ran — do not blindly
 retry non-idempotent methods).
 State: env MUSEDESK_CLIENT_STATE (legacy 2BDESK_CLIENT_STATE honored) or
@@ -1582,7 +1599,7 @@ State: env MUSEDESK_CLIENT_STATE (legacy 2BDESK_CLIENT_STATE honored) or
 client.json is copied over if the new file is absent, never deleted).
 Exit codes: 0 ok, 1 error, 3 correction_requested, 4 denied_by_user.`;
 
-function parseArgs(args) {
+export function parseArgs(args) {
   const options = {};
   const positionals = [];
   const known = {
@@ -1597,6 +1614,9 @@ function parseArgs(args) {
     '--protocol': 'protocol',
     '--state': 'state',
     '--command-id': 'commandId',
+    '--since': 'since',
+    '--conv': 'conv',
+    '--text': 'text',
   };
   const flags = { '--resume': 'resume', '--json': 'json' };
   let literal = false;
@@ -1633,12 +1653,141 @@ function parseArgs(args) {
     }
     options.monitor = monitor;
   }
+  if (options.since !== undefined) {
+    // chat poll --since TS: a unix-ms number is passed through as a
+    // number; an ISO date is converted to unix ms.
+    const raw = String(options.since).trim();
+    const numeric = raw === '' ? NaN : Number(raw);
+    const since = Number.isFinite(numeric) ? numeric : Date.parse(raw);
+    if (!Number.isFinite(since) || since < 0) {
+      throw new Error('--since must be a non-negative timestamp (unix milliseconds or ISO date)');
+    }
+    options.since = since;
+  }
   return { options, positionals };
 }
 
 function printProgress({ direction, transferred, total, percent }) {
   const suffix = total === null ? '' : `/${total} bytes (${percent}%)`;
   console.error(`${direction}: ${transferred}${suffix || ' bytes'}`);
+}
+
+// ------------------------------------------------------------- chat (CLI)
+
+// First present, non-empty field among `names` (agent result shapes for
+// chat.* are read leniently; --json always shows the raw result).
+function chatField(obj, names) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  for (const name of names) {
+    const value = obj[name];
+    if (value !== undefined && value !== null && value !== '') return value;
+  }
+  return undefined;
+}
+
+function chatText(message) {
+  const text = chatField(message, ['text', 'message', 'body', 'content']);
+  return typeof text === 'string' ? text : undefined;
+}
+
+/**
+ * Pending messages from a chat.poll result, or null when the shape is
+ * not recognized (the caller then falls back to raw JSON rather than
+ * hiding anything). Accepts a bare array, {messages|pending|items:[...]},
+ * {conversations:[{id, title, messages:[...]}]}, or a single message.
+ */
+function chatMessageList(result) {
+  if (result === null || result === undefined) return [];
+  if (Array.isArray(result)) return result;
+  if (typeof result !== 'object') return null;
+  for (const key of ['messages', 'pending', 'items']) {
+    if (Array.isArray(result[key])) return result[key];
+  }
+  if (Array.isArray(result.conversations)) {
+    const messages = [];
+    for (const conv of result.conversations) {
+      const convId = chatField(conv, ['conv_id', 'conversation_id', 'id']);
+      const title = chatField(conv, ['title', 'conv_title', 'conversation_title']);
+      if (Array.isArray(conv?.messages)) {
+        for (const message of conv.messages) {
+          messages.push({
+            ...message,
+            conv_id: chatField(message, ['conv_id', 'conversation_id']) ?? convId,
+            title: chatField(message, ['title', 'conv_title']) ?? title,
+          });
+        }
+      } else if (chatText(conv) !== undefined) {
+        messages.push({ ...conv, conv_id: convId, title });
+      }
+    }
+    return messages;
+  }
+  if (chatText(result) !== undefined) return [result];
+  if (result.ok === true && Object.keys(result).length === 1) return [];
+  return null;
+}
+
+function formatChatTime(value) {
+  if (value === undefined) return undefined;
+  const numeric =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
+        ? Number(value)
+        : NaN;
+  if (Number.isFinite(numeric)) {
+    // Unix seconds vs milliseconds (protocol ts/exp are milliseconds).
+    const ms = Math.abs(numeric) < 1e11 ? numeric * 1000 : numeric;
+    const date = new Date(ms);
+    if (!Number.isNaN(date.getTime())) return date.toISOString();
+  }
+  return String(value);
+}
+
+/**
+ * Human-readable chat.poll output: one block per pending user message
+ * with conversation id, title (if present), time, and the text.
+ */
+export function formatChatPoll(result) {
+  const messages = chatMessageList(result);
+  if (messages === null) return JSON.stringify(result ?? null, null, 2);
+  if (messages.length === 0) return 'No pending messages.';
+  const blocks = messages.map((message) => {
+    if (typeof message === 'string') return message;
+    const convId = chatField(message, [
+      'conv_id',
+      'conversation_id',
+      'convId',
+      'conversationId',
+    ]);
+    const title = chatField(message, [
+      'title',
+      'conv_title',
+      'conversation_title',
+      'conversationTitle',
+    ]);
+    const time = formatChatTime(
+      chatField(message, ['ts', 'timestamp', 'created_at', 'createdAt', 'sent_at', 'time']),
+    );
+    const heading = [
+      convId !== undefined ? `[${convId}]` : null,
+      title !== undefined ? String(title) : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const header = [heading || null, time ?? null].filter(Boolean).join(' — ');
+    const text = chatText(message) ?? '';
+    return header ? `${header}\n${text}` : text;
+  });
+  return `${messages.length} pending message${messages.length === 1 ? '' : 's'}:\n\n${blocks.join('\n\n')}`;
+}
+
+/** Reply text from stdin (--text -); one trailing newline is stripped. */
+async function readStdinText() {
+  let text = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) text += chunk;
+  return text.replace(/\r\n$|\n$|\r$/, '');
 }
 
 async function main(argv) {
@@ -1773,6 +1922,53 @@ async function main(argv) {
         timeoutSec: options.timeout ?? (subcommand === 'apply' ? 300 : 60),
         commandId: options.commandId,
       });
+      break;
+    }
+    case 'chat': {
+      const [subcommand, ...extra] = positionals;
+      if (subcommand !== 'poll' && subcommand !== 'list' && subcommand !== 'reply') {
+        throw new Error('chat requires "poll", "list", or "reply"');
+      }
+      if (extra.length > 0) {
+        throw new Error(`chat ${subcommand} takes no arguments: ${extra.join(' ')}`);
+      }
+      if (subcommand === 'poll') {
+        result = await callMethod({
+          ...sessionArgs,
+          method: 'chat.poll',
+          params: options.since !== undefined ? { since_ts: options.since } : {},
+          timeoutSec: options.timeout ?? 60,
+          commandId: options.commandId,
+        });
+        if (!options.json) {
+          console.log(formatChatPoll(result));
+          return;
+        }
+      } else if (subcommand === 'list') {
+        result = await callMethod({
+          ...sessionArgs,
+          method: 'chat.list',
+          params: {},
+          timeoutSec: options.timeout ?? 60,
+          commandId: options.commandId,
+        });
+      } else {
+        if (!options.conv) throw new Error('chat reply requires --conv <id>');
+        if (options.text === undefined) {
+          throw new Error('chat reply requires --text "..." (or --text - to read from stdin)');
+        }
+        const text = options.text === '-' ? await readStdinText() : options.text;
+        if (!text.trim()) {
+          throw new Error('chat reply requires non-empty --text "..." (or --text - to read from stdin)');
+        }
+        result = await callMethod({
+          ...sessionArgs,
+          method: 'chat.reply',
+          params: { conv_id: options.conv, text },
+          timeoutSec: options.timeout ?? 60,
+          commandId: options.commandId,
+        });
+      }
       break;
     }
     case 'whoami':

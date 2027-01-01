@@ -4,6 +4,36 @@ All notable changes to Muse Desk are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2027-01-01
+
+### Added
+
+- **Direct chat in the panel**: you can now message Muse straight
+  from the local control panel instead of switching to another chat.
+  Honest limit: this is not instant push — Muse replies when the
+  Muse-side client next polls the relay, so a reply can wait until
+  that client is running and checking in.
+- **Phone app (PWA) at the relay's `/app`**: open
+  `https://<relay-host>/app` on your phone and add it to the home
+  screen to use Muse Desk from the phone. The phone pairs as its
+  **own paired client** (one-time code from the panel, approved
+  locally on the PC, like every other client) — it does not borrow
+  the Muse client's identity or key. Pairing, the
+  Observe/Act/Trusted access tiers and local approval of dangerous
+  actions on the PC are unchanged; the phone is not a way around
+  them. Its client key is kept in the phone browser's
+  `localStorage` (see `docs/SECURITY.md` /
+  `docs/SECURITY.fa.md`).
+
+### Changed
+
+- **Panel UI overhaul**: the local control panel's interface has
+  been reworked (layout and styling). This is a presentation
+  change; pairing, access tiers, approvals, emergency stop and the
+  audit log behave as before.
+- All components (agent, client, relay, Tauri panel, installer) now
+  report version 0.3.2.
+
 ## [0.3.1] - 2026-12-30
 
 ### Added

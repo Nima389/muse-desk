@@ -1,6 +1,6 @@
 [package]
 name = "musedesk-tauri"
-version = "0.3.1"
+version = "0.3.2"
 description = "Muse Desk panel window (Tauri shell around the local agent panel)"
 authors = ["Nima389"]
 edition = "2021"

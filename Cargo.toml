@@ -1,6 +1,6 @@
 [package]
 name = "musedesk"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Muse Desk - secure desktop companion agent for Muse (Windows)"
 license = "MIT"

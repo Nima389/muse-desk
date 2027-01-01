@@ -169,6 +169,59 @@ def main():
         check("shell denied at observe tier", r.returncode != 0 and "permission_denied" in (r.stdout + r.stderr),
               r.stdout + r.stderr)
 
+        # panel chat <-> paired client, at observe tier (chat.* is Observe)
+        status, resp = http("POST", ui + "/api/chat/conversations", {}, auth)
+        conv = resp.get("conversation", {})
+        conv_id = conv.get("id")
+        check("chat create", status == 200 and resp.get("ok") and bool(conv_id), str(resp))
+        status, resp = http("POST", f"{ui}/api/chat/conversations/{conv_id}/messages",
+                            {"text": "سلام میوز، این پیام پنل است"}, auth)
+        check("chat panel message",
+              status == 200 and resp["message"]["role"] == "user"
+              and resp["message"]["delivered"] is False
+              and resp["conversation"]["title"].startswith("سلام میوز"),
+              str(resp))
+        status, resp = http("GET", ui + "/api/chat/conversations", headers=auth)
+        check("chat list metadata",
+              status == 200 and len(resp["conversations"]) == 1
+              and resp["conversations"][0]["message_count"] == 1
+              and resp["conversations"][0]["undelivered_count"] == 1,
+              str(resp))
+        status, _ = http("GET", ui + "/api/chat/conversations")
+        check("chat list rejects missing token", status == 401, f"got {status}")
+        r = client("call", "chat.poll", "{}")
+        check("chat.poll collects panel message",
+              r.returncode == 0 and "سلام میوز" in r.stdout and conv_id in r.stdout,
+              r.stdout + r.stderr)
+        r = client("call", "chat.poll", "{}")
+        polled = json.loads(r.stdout) if r.returncode == 0 else {}
+        check("chat.poll second time empty (delivered)",
+              polled.get("messages") == [] and polled.get("has_more") is False,
+              r.stdout + r.stderr)
+        r = client("call", "chat.reply",
+                   json.dumps({"conv_id": conv_id, "text": "سلام! پیامت رسید."}))
+        check("chat.reply", r.returncode == 0 and "پیامت رسید" in r.stdout,
+              r.stdout + r.stderr)
+        r = client("call", "chat.reply",
+                   json.dumps({"conv_id": "no-such-conv", "text": "hi"}))
+        check("chat.reply unknown conversation",
+              r.returncode != 0 and "chat_not_found" in (r.stdout + r.stderr),
+              r.stdout + r.stderr)
+        r = client("call", "chat.list", "{}")
+        check("chat.list", r.returncode == 0 and conv_id in r.stdout, r.stdout + r.stderr)
+        status, resp = http("GET", f"{ui}/api/chat/conversations/{conv_id}", headers=auth)
+        msgs = resp.get("conversation", {}).get("messages", [])
+        check("chat panel sees muse reply",
+              status == 200 and [m["role"] for m in msgs] == ["user", "muse"]
+              and msgs[0]["delivered"] is True,
+              str(resp))
+        check("chats.json persisted",
+              os.path.exists(os.path.join(data_dir, "chats.json")))
+        status, resp = http("DELETE", f"{ui}/api/chat/conversations/{conv_id}", headers=auth)
+        check("chat delete", status == 200 and resp.get("ok"), str(resp))
+        status, _ = http("GET", f"{ui}/api/chat/conversations/{conv_id}", headers=auth)
+        check("chat deleted conversation 404", status == 404, f"got {status}")
+
         # upgrade to act; file reads work, shell needs local confirmation
         http("POST", f"{ui}/api/clients/{fingerprint}/tier", {"tier": "act"}, auth)
         r = client("call", "file.list", "{}")
