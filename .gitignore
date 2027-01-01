@@ -22,3 +22,4 @@ updates/
 *.sec
 minisign.key
 signify.sec
+**/.wrangler/
